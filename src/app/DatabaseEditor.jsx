@@ -23,8 +23,7 @@ import { ExportDatabaseButton } from 'features/database-editor/components/export
 import { ImportDatabaseButton } from 'features/database-editor/components/import-button';
 import { arraysEqual } from 'utils';
 import { DatabaseChangesList } from 'features/database-editor/components/changes-list';
-import { useSetShowLoginModal } from 'features/auth/stores/login-modal';
-import LoginModal from 'features/auth/components/Login/LoginModal';
+import { redirectToSignIn } from 'lib/auth';
 import { isElectron } from 'utils/electron';
 
 const DatabaseEditorErrorMessage = ({ error }) => {
@@ -113,7 +112,6 @@ const DatabaseContent = ({ message }) => {
   const saveDatabaseState = useDatabaseEditorStore(
     (state) => state.saveDatabaseState,
   );
-  const setShowLoginModal = useSetShowLoginModal();
 
   const changes = useDatabaseEditorStore((state) => state.changes);
   const handleSave = async () => {
@@ -121,7 +119,7 @@ const DatabaseContent = ({ message }) => {
     try {
       await saveDatabaseState();
     } catch (error) {
-      if (error.response.status === 401) setShowLoginModal(true);
+      if (error.response?.status === 401) redirectToSignIn();
     }
   };
 
@@ -146,7 +144,6 @@ const DatabaseContent = ({ message }) => {
         <DatabaseChangesList changes={changes} onSave={handleSave} />
         <DatabaseContainer />
       </div>
-      <LoginModal />
     </Spin>
   );
 };

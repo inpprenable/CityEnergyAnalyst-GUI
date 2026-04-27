@@ -14,7 +14,7 @@ import './Tool.css';
 import { ExternalLinkIcon } from 'assets/icons';
 
 import { apiClient } from 'lib/api/axios';
-import { useSetShowLoginModal } from 'features/auth/stores/login-modal';
+import { redirectToSignIn } from 'lib/auth';
 
 import ToolForm, { ToolFormButtons } from './ToolForm';
 import { ToolDescription } from 'features/tools/components/tool-description';
@@ -122,9 +122,8 @@ const useToolForm = (
   );
   const { createJob } = useJobsStore();
 
-  const setShowLoginModal = useSetShowLoginModal();
   const handleLogin = () => {
-    setShowLoginModal(true);
+    redirectToSignIn();
   };
 
   // TODO: Add error callback

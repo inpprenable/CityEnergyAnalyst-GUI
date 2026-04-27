@@ -4,7 +4,7 @@ import { AsyncError } from 'components/AsyncError';
 import { useSaveInputs } from 'features/input-editor/hooks/mutations/useSaveInputs';
 import { useResyncInputs } from 'features/input-editor/hooks/updates/useUpdateInputs';
 import { useDiscardChanges } from 'features/input-editor/stores/inputEditorStore';
-import { useSetShowLoginModal } from 'features/auth/stores/login-modal';
+import { redirectToSignIn } from 'lib/auth';
 import { DeleteOutlined, SaveOutlined } from '@ant-design/icons';
 import { ChangesSummary } from 'features/input-editor/components/changes-summary';
 
@@ -12,8 +12,6 @@ export const InputChangesButtons = ({ changes }) => {
   const saveChanges = useSaveInputs();
   const resyncInputs = useResyncInputs();
   const discardChangesFunc = useDiscardChanges();
-
-  const setShowLoginModal = useSetShowLoginModal();
 
   const discardChanges = async () => {
     // TODO: Throw error
@@ -48,7 +46,7 @@ export const InputChangesButtons = ({ changes }) => {
             message.success('Changes Saved!');
           })
           .catch((error) => {
-            if (error.response.status === 401) setShowLoginModal(true);
+            if (error.response?.status === 401) redirectToSignIn();
             else {
               Modal.error({
                 title: 'Could not save changes',

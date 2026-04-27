@@ -228,8 +228,7 @@ const ProjectOverlay = ({ project, scenarioName }) => {
                   />
                 </div>
 
-                {`${import.meta.env.VITE_AUTH_URL}` && !isElectron() ? (
-                  // FIXME: Login disabled for electron
+                {!isElectron() ? (
                   <div className="cea-overlay-card">
                     <UserInfo />
                   </div>

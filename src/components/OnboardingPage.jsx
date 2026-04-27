@@ -9,7 +9,7 @@ import {
   Input,
 } from 'antd';
 import CeaLogoSVG from 'assets/cea-logo.svg';
-import { authClient } from 'lib/api/axios';
+import { apiClient } from 'lib/api/axios';
 import routes from 'constants/routes.json';
 import useNavigationStore from 'stores/navigationStore';
 import { useInitUserInfo } from 'stores/userStore';
@@ -92,7 +92,7 @@ const OnboardingPage = ({ onComplete }) => {
     });
 
     try {
-      await authClient.post('/api/user/onboarding', {
+      await apiClient.post('/api/user/onboarding', {
         primaryReason: formData.primaryReason,
         role: formData.role,
         currentTools: formData.currentTools,

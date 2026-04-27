@@ -65,20 +65,8 @@ const HomePageContent = () => {
   const isValidUser = useIsValidUser();
   const fetchServerLimits = useFetchServerLimits();
 
-  const { push } = useNavigationStore();
-
   useEffect(() => {
-    // Wait for userInfo to be loaded
-    // Also not fetch server limits if Electron or localuser
     if (isElectron() || !isValidUser) return;
-
-    if (!userInfo?.onboarded) {
-      // Redirect to onboarding page
-      push(routes.ONBOARDING);
-    } else if (window.location.pathname === routes.ONBOARDING) {
-      // Redirect to project page
-      push(routes.PROJECT);
-    }
     fetchServerLimits();
   }, [userInfo]);
 

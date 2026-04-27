@@ -1,40 +1,6 @@
-import { useEffect, useState } from 'react';
-import { COOKIE_NAME } from 'lib/api/axios';
 import { Avatar, Badge } from 'antd';
-import { useUserInfo } from 'stores/userStore';
-import LoginModal from 'features/auth/components/Login/LoginModal';
-import LoginButton from 'features/auth/components/Login/LoginButton';
+import { useUserInfo, useIsValidUser } from 'stores/userStore';
 import LogoutButton from 'features/auth/components/Login/LogoutButton';
-import { isElectron, openExternal } from 'utils/electron';
-
-const AUTH_URL = `${import.meta.env.VITE_AUTH_URL}`;
-
-const useUserLoggedIn = () => {
-  const [loggedIn, setLoggedIn] = useState(false);
-
-  useEffect(() => {
-    const parsedCookies = parseCookies();
-    if (parsedCookies[COOKIE_NAME]) setLoggedIn(true);
-  }, []);
-
-  return loggedIn;
-};
-
-const parseCookies = () => {
-  const cookieObj = {};
-  const cookieString = document.cookie;
-
-  if (cookieString === '') return {};
-
-  const cookieArray = cookieString.split(';');
-
-  cookieArray.forEach((cookie) => {
-    const [key, value] = cookie.trim().split('=');
-    cookieObj[decodeURIComponent(key)] = decodeURIComponent(value);
-  });
-
-  return cookieObj;
-};
 
 const UserInfoCard = () => {
   const userInfo = useUserInfo();
@@ -43,14 +9,6 @@ const UserInfoCard = () => {
 
   const displayName = userInfo?.display_name || userInfo?.primary_email;
   const proUser = userInfo?.pro_user;
-
-  const handleClick = (e) => {
-    e.preventDefault();
-    if (AUTH_URL !== '') {
-      if (isElectron()) openExternal(AUTH_URL);
-      else window.location.href = AUTH_URL;
-    }
-  };
 
   return (
     <div
@@ -79,13 +37,9 @@ const UserInfoCard = () => {
         >
           <div>
             <Avatar
-              style={{
-                verticalAlign: 'middle',
-                cursor: 'pointer',
-              }}
+              style={{ verticalAlign: 'middle' }}
               size="large"
               src={userInfo?.profile_image_url}
-              onClick={handleClick}
             >
               {displayName?.[0]}
             </Avatar>
@@ -120,16 +74,9 @@ const UserInfoCard = () => {
 };
 
 const UserInfo = () => {
-  const loggedIn = useUserLoggedIn();
+  const isValidUser = useIsValidUser();
 
-  if (!loggedIn) {
-    return (
-      <div>
-        <LoginButton />
-        <LoginModal />
-      </div>
-    );
-  }
+  if (!isValidUser) return null;
 
   return <UserInfoCard />;
 };
