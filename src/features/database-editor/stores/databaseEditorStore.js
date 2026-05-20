@@ -122,13 +122,8 @@ const useDatabaseEditorStore = create((set, get) => ({
       set({ status: { status: SAVING_STATUS } });
       await apiClient.put('/api/inputs/databases', data);
       set({ status: { status: SUCCESS_STATUS }, changes: [] });
-    } catch (error) {
-      if (error.response?.status === 401) {
-        set({ status: { status: null } });
-        throw error;
-      }
-      const err = error.response || error;
-      set({ status: { status: FAILED_STATUS, error: err } });
+    } finally {
+      set({ status: { status: null } });
     }
   },
 
@@ -492,14 +487,18 @@ const useDatabaseEditorStore = create((set, get) => ({
         // Delete rows from the table
         if (Array.isArray(targetArray)) {
           // Check if we're using numeric positions or index column values
-          const usingPositions = rowIndices.every((idx) => typeof idx === 'number');
+          const usingPositions = rowIndices.every(
+            (idx) => typeof idx === 'number',
+          );
 
           if (usingPositions) {
             // Delete by position (for nested structures with duplicate index values)
             const positionsToDelete = new Set(rowIndices);
 
             // Sort positions in descending order to delete from end to start
-            const sortedPositions = Array.from(positionsToDelete).sort((a, b) => b - a);
+            const sortedPositions = Array.from(positionsToDelete).sort(
+              (a, b) => b - a,
+            );
             for (const position of sortedPositions) {
               if (position >= 0 && position < targetArray.length) {
                 targetArray.splice(position, 1);

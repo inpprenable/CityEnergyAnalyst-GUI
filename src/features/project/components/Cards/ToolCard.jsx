@@ -1,36 +1,57 @@
 import { VerticalLeftOutlined } from '@ant-design/icons';
 import Tool from 'features/tools/components/Tools/Tool';
-import { Button } from 'antd';
+import { Button, Form } from 'antd';
 
 import {
   useCloseToolCard,
   toolTypes,
   useToolType,
+  useSelectedTool,
+  useSelectedPlotTool,
+  useSelectTool,
+  useToolCardStore,
 } from 'features/project/stores/tool-card';
 import { BuildingEditor } from 'features/building-editor/components/building-editor';
 import ErrorBoundary from 'antd/es/alert/ErrorBoundary';
 import { PlotTool } from './plot-tool';
 
-const ToolCard = ({
-  selectedTool,
-  selectedPlotTool,
-  onToolSelected,
-  onPlotToolSelected,
-  onResetTool,
-}) => {
+const ToolCard = ({ onPlotToolSelected }) => {
   const toolType = useToolType();
   const closeToolCard = useCloseToolCard();
+  const selectedTool = useSelectedTool();
+  const selectedPlotTool = useSelectedPlotTool();
+  const selectTool = useSelectTool();
+  const setSelectedTool = useToolCardStore((state) => state.setSelectedTool);
+  const setSelectedPlotTool = useToolCardStore(
+    (state) => state.setSelectedPlotTool,
+  );
+  const [form] = Form.useForm();
+
+  const handleResetTool = () => {
+    if (toolType === toolTypes.TOOLS) {
+      setSelectedTool(null);
+    } else if (toolType === toolTypes.MAP_LAYERS) {
+      setSelectedPlotTool(null);
+    }
+  };
 
   let content;
   switch (toolType) {
     case toolTypes.TOOLS:
-      content = <Tool script={selectedTool} onToolSelected={onToolSelected} />;
+      content = (
+        <Tool
+          key={selectedTool}
+          script={selectedTool}
+          onToolSelected={selectTool}
+          form={form}
+        />
+      );
       break;
     case toolTypes.MAP_LAYERS:
       content = (
         <PlotTool
           script={selectedPlotTool}
-          onToolSelected={onToolSelected}
+          onToolSelected={selectTool}
           onPlotToolSelected={onPlotToolSelected}
         />
       );
@@ -39,12 +60,13 @@ const ToolCard = ({
       content = <BuildingEditor />;
       break;
     default:
-      content = <div>No tool selected</div>;
+      content = null;
   }
 
   return (
     <ErrorBoundary>
       <div
+        className="cea-tool-card"
         style={{
           background: '#fff',
 
@@ -60,16 +82,15 @@ const ToolCard = ({
         }}
       >
         <div
+          className="cea-tool-card-header"
           style={{
             display: 'flex',
             alignItems: 'center',
             fontSize: 14,
-
-            flexShrink: 0,
           }}
         >
-          {toolType == toolTypes.MAP_LAYERS && selectedPlotTool != null && (
-            <Button onClick={onResetTool}>Back</Button>
+          {toolType === toolTypes.MAP_LAYERS && selectedPlotTool != null && (
+            <Button onClick={handleResetTool}>Back</Button>
           )}
           <Button
             icon={<VerticalLeftOutlined />}
@@ -78,7 +99,14 @@ const ToolCard = ({
           />
         </div>
 
-        <div style={{ flex: 1, overflow: 'hidden' }}>{content}</div>
+        <ErrorBoundary>
+          <div
+            className="cea-tool-card-content"
+            style={{ minHeight: 0, flex: 1 }}
+          >
+            {content}
+          </div>
+        </ErrorBoundary>
       </div>
     </ErrorBoundary>
   );

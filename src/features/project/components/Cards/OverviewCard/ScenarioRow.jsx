@@ -16,7 +16,7 @@ import DuplicateScenarioModal from 'features/project/components/modals/Duplicate
 import DeleteScenarioModal from 'features/project/components/modals/DeleteScenarioModal';
 import { useScenarioLimits } from 'stores/serverStore';
 import { isElectron } from 'utils/electron';
-import { useIsValidUser } from 'stores/userStore';
+import { useIsValidUser } from 'stores/useUserQuery';
 
 const ScenarioRow = ({ project, scenarioName, scenarioList }) => {
   const isValidUser = useIsValidUser();
@@ -78,7 +78,18 @@ const ScenarioOption = ({ scenarioName, onDelete }) => {
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
-      <span>{scenarioName}</span>
+      <div
+        style={{
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          flexGrow: 1,
+        }}
+        title={scenarioName}
+      >
+        {scenarioName}
+      </div>
       {!changes && isHovered && (
         <BinAnimationIcon
           style={{ padding: '2px 8px' }}

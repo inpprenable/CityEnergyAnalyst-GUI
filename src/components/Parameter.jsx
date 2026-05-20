@@ -9,6 +9,7 @@ import {
   Input,
   Switch,
   Select,
+  Tag,
   Divider,
   Button,
   Space,
@@ -21,6 +22,8 @@ import { forwardRef, useCallback } from 'react';
 import { isElectron, openDialog } from 'utils/electron';
 import { SelectWithFileDialog } from 'features/scenario/components/CreateScenarioForms/FormInput';
 import { apiClient } from 'lib/api/axios';
+import { useMapStore } from 'features/map/stores/mapStore';
+import BuildingsParameter from 'components/BuildingsParameter';
 
 // Helper component to standardize Form.Item props
 export const FormField = ({ name, help, children, ...props }) => {
@@ -38,12 +41,43 @@ export const FormField = ({ name, help, children, ...props }) => {
   );
 };
 
-const useParameterValidation = ({ needs_validation, toolName, name, form }) => {
+const getContrastTextColour = (hexColour) => {
+  if (typeof hexColour !== 'string') return '#000000';
+
+  const normalizedHex = hexColour.trim().replace('#', '');
+  if (normalizedHex.length !== 6) return '#000000';
+
+  const red = parseInt(normalizedHex.slice(0, 2), 16);
+  const green = parseInt(normalizedHex.slice(2, 4), 16);
+  const blue = parseInt(normalizedHex.slice(4, 6), 16);
+
+  if (Number.isNaN(red) || Number.isNaN(green) || Number.isNaN(blue)) {
+    return '#000000';
+  }
+
+  const luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  return luminance > 0.6 ? '#000000' : '#ffffff';
+};
+
+const useParameterAsyncValidation = ({
+  needs_validation,
+  toolName,
+  name,
+  form,
+  nullable,
+}) => {
   // Create async validator for Ant Design Form.Item rules
   const validator = useCallback(
     async (_, fieldValue) => {
       // Skip validation if not needed
       if (!needs_validation || !toolName || !name) return Promise.resolve();
+
+      // Skip validation if field is nullable and value is empty
+      if (
+        nullable &&
+        (fieldValue === null || fieldValue === undefined || fieldValue === '')
+      )
+        return Promise.resolve();
 
       try {
         const formValues = form.getFieldsValue();
@@ -62,13 +96,12 @@ const useParameterValidation = ({ needs_validation, toolName, name, form }) => {
           return Promise.reject(new Error(response.data.error));
         }
       } catch (error) {
-        console.error('Validation error:', error);
         const errorMessage =
           error?.response?.data?.error || error?.message || 'Validation failed';
         return Promise.reject(new Error(errorMessage));
       }
     },
-    [needs_validation, toolName, name, form],
+    [needs_validation, toolName, name, form, nullable],
   );
 
   return validator;
@@ -78,12 +111,16 @@ const Parameter = ({ parameter, form, toolName }) => {
   const { name, type, value, choices, nullable, help, needs_validation } =
     parameter;
   const { setFieldsValue } = form;
+  const constructionColorMap = useMapStore(
+    (state) => state.constructionColorMap,
+  );
 
-  const validator = useParameterValidation({
+  const validatorAsync = useParameterAsyncValidation({
     needs_validation,
     toolName,
     name,
     form,
+    nullable,
   });
 
   switch (type) {
@@ -105,7 +142,11 @@ const Parameter = ({ parameter, form, toolName }) => {
                 type === 'IntegerParameter' ? 'integer' : 'float'
               }`,
               transform: (num) => {
-                if (num === '') return 0;
+                if (
+                  num === '' ||
+                  (nullable && (num === null || num === undefined))
+                )
+                  return 0;
                 return regex.test(num) ? Number(num) : NaN;
               },
             },
@@ -129,6 +170,8 @@ const Parameter = ({ parameter, form, toolName }) => {
               },
             ];
 
+      if (!isElectron()) return null;
+
       return (
         <FormField
           name={name}
@@ -136,7 +179,7 @@ const Parameter = ({ parameter, form, toolName }) => {
           rules={[
             {
               validator: async (_, value) => {
-                if (value == '' && nullable) return Promise.resolve();
+                if (!value && nullable) return Promise.resolve();
 
                 try {
                   await checkExist(value, contentType);
@@ -148,16 +191,21 @@ const Parameter = ({ parameter, form, toolName }) => {
             },
           ]}
           initialValue={value}
+          hasFeedback
         >
           <OpenDialogInput form={form} type={contentType} filters={filters} />
         </FormField>
       );
     }
     case 'InputFileParameter': {
+      const extensions = (parameter?.extensions || []).map((ext) =>
+        !isElectron() && ext === 'shp' ? 'zip' : ext,
+      );
+
       const filters = [
         {
           name,
-          extensions: parameter?.extensions || [],
+          extensions,
         },
       ];
 
@@ -213,31 +261,40 @@ const Parameter = ({ parameter, form, toolName }) => {
       );
     }
     case 'NetworkLayoutChoiceParameter':
+    case 'DistrictSupplyTypeParameter':
     case 'ChoiceParameter':
     case 'PlantNodeParameter':
     case 'ScenarioNameParameter':
     case 'SingleBuildingParameter':
     case 'GenerationParameter':
     case 'SystemParameter':
-    case 'ColumnChoiceParameter': {
+    case 'ColumnChoiceParameter':
+    case 'SubfolderChoiceParameter':
+    case 'SolarPanelChoiceParameter': {
       const options = choices.map((choice) => ({
         label: choice,
         value: choice,
       }));
 
       const optionsValidator = (_, value) => {
-        if (choices.length < 1) {
+        if (choices == null || choices.length === 0) {
           if (type === 'GenerationParameter')
             return Promise.reject(
               'No generations found. Run optimization first.',
             );
-          else
+
+          if (!nullable)
             return Promise.reject('There are no valid choices for this input');
-        } else if (!nullable) {
-          if (!value) return Promise.reject('Select a choice');
-          if (!choices.includes(value))
-            return Promise.reject(`${value} is not a valid choice`);
+          return Promise.resolve();
         }
+
+        if (value == null || value === '') {
+          if (!nullable) return Promise.reject('Select at least one choice');
+          return Promise.resolve();
+        }
+
+        if (!choices.includes(value))
+          return Promise.reject(`${value} is not a valid choice`);
 
         return Promise.resolve();
       };
@@ -257,22 +314,45 @@ const Parameter = ({ parameter, form, toolName }) => {
             placeholder={nullable ? 'Nothing Selected' : 'Select a choice'}
             options={options}
             disabled={!choices.length}
+            allowClear={nullable}
           />
         </FormField>
       );
     }
+    case 'BuildingsParameter': {
+      return (
+        <BuildingsParameter
+          name={name}
+          help={help}
+          choices={choices}
+          value={value}
+          nullable={nullable}
+          setFieldsValue={setFieldsValue}
+          form={form}
+        />
+      );
+    }
     case 'MultiChoiceParameter':
-    case 'BuildingsParameter':
+    case 'MultiChoiceFeedstockParameter':
     case 'MultiSystemParameter':
     case 'ColumnMultiChoiceParameter':
-    case 'ScenarioNameMultiChoiceParameter': {
+    case 'InterventionTemplateMultiChoiceParameter':
+    case 'NetworkLayoutMultiChoiceParameter':
+    case 'ScenarioNameMultiChoiceParameter':
+    case 'WhatIfNameMultiChoiceParameter':
+    case 'SolarPanelMultiChoiceParameter':
+    case 'ComponentMultiChoiceParameter': {
       const options = choices.map((choice) => ({
         label: choice,
         value: choice,
       }));
 
-      const placeholder =
-        type == 'BuildingsParameter' ? 'All Buildings' : 'Nothing Selected';
+      const emptyMessages = {
+        NetworkLayoutMultiChoiceParameter:
+          'Select at least one network layout.',
+        WhatIfNameMultiChoiceParameter: 'Select at least one what-if scenario.',
+      };
+
       const selectAll = (e) => {
         e.preventDefault();
         setFieldsValue({
@@ -294,6 +374,137 @@ const Parameter = ({ parameter, form, toolName }) => {
           rules={[
             {
               validator: (_, value) => {
+                if (choices == null || choices.length === 0) {
+                  if (!nullable)
+                    return Promise.reject(
+                      'There are no valid choices for this input',
+                    );
+                  return Promise.resolve();
+                }
+
+                if (value === null) {
+                  if (!nullable)
+                    return Promise.reject('Select at least one choice');
+
+                  return Promise.resolve();
+                }
+
+                if (!Array.isArray(value))
+                  return Promise.reject('Value must be an array');
+
+                if (!value.length) {
+                  if (!nullable)
+                    return Promise.reject(
+                      emptyMessages[type] ?? 'Select at least one option.',
+                    );
+                  return Promise.resolve();
+                }
+
+                const invalidChoices = value.filter(
+                  (choice) => !choices.includes(choice),
+                );
+                if (invalidChoices.length)
+                  return Promise.reject(
+                    `${invalidChoices.join(', ')} ${invalidChoices.length > 1 ? 'are not valid choices' : 'is not a valid choice'}`,
+                  );
+
+                return Promise.resolve();
+              },
+            },
+          ]}
+          initialValue={value}
+        >
+          <Select
+            options={options}
+            mode="multiple"
+            tokenSeparators={[',']}
+            style={{ width: '100%' }}
+            placeholder={'Nothing Selected'}
+            maxTagCount={10}
+            popupRender={(menu) => (
+              <div>
+                <div style={{ padding: '8px', textAlign: 'center' }}>
+                  <Button onMouseDown={selectAll} style={{ width: '45%' }}>
+                    Select All
+                  </Button>
+                  <Button onMouseDown={unselectAll} style={{ width: '45%' }}>
+                    Unselect All
+                  </Button>
+                </div>
+                <Divider style={{ margin: '4px 0' }} />
+                {menu}
+              </div>
+            )}
+          />
+        </FormField>
+      );
+    }
+    case 'StandardMultiChoiceParameter': {
+      const hasMapColourData =
+        constructionColorMap && Object.keys(constructionColorMap).length > 0;
+
+      const options = choices.map((choice) => {
+        const colour = hasMapColourData ? constructionColorMap?.[choice] : null;
+
+        if (!colour) {
+          return {
+            label: choice,
+            value: choice,
+          };
+        }
+
+        return {
+          label: (
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
+            >
+              <span
+                style={{
+                  width: 10,
+                  height: 10,
+                  backgroundColor: colour,
+                  border: '1px solid rgba(0, 0, 0, 0.2)',
+                  borderRadius: 2,
+                  flexShrink: 0,
+                }}
+              />
+              <span>{choice}</span>
+            </span>
+          ),
+          value: choice,
+        };
+      });
+
+      const selectAll = (e) => {
+        e.preventDefault();
+        setFieldsValue({
+          [name]: choices,
+        });
+      };
+
+      const unselectAll = (e) => {
+        e.preventDefault();
+        setFieldsValue({
+          [name]: [],
+        });
+      };
+
+      return (
+        <FormField
+          name={name}
+          help={help}
+          rules={[
+            {
+              validator: (_, value) => {
+                if (value === null) {
+                  if (nullable) return Promise.resolve();
+                  return Promise.reject('Select at least one choice');
+                }
+
+                if (!Array.isArray(value)) {
+                  return Promise.reject('Value must be an array');
+                }
+
                 const invalidChoices = value.filter(
                   (choice) => !choices.includes(choice),
                 );
@@ -305,9 +516,9 @@ const Parameter = ({ parameter, form, toolName }) => {
                         : 'is not a valid choice'
                     }`,
                   );
-                } else {
-                  return Promise.resolve();
                 }
+
+                return Promise.resolve();
               },
             },
           ]}
@@ -318,8 +529,43 @@ const Parameter = ({ parameter, form, toolName }) => {
             mode="multiple"
             tokenSeparators={[',']}
             style={{ width: '100%' }}
-            placeholder={placeholder}
+            optionFilterProp="value"
+            placeholder="Nothing Selected"
             maxTagCount={10}
+            tagRender={
+              hasMapColourData
+                ? ({ value: selectedValue, closable, onClose }) => {
+                    const colour = constructionColorMap?.[selectedValue];
+
+                    if (!colour) {
+                      return (
+                        <Tag
+                          closable={closable}
+                          onClose={onClose}
+                          style={{ marginInlineEnd: 4 }}
+                        >
+                          {selectedValue}
+                        </Tag>
+                      );
+                    }
+
+                    return (
+                      <Tag
+                        closable={closable}
+                        onClose={onClose}
+                        style={{
+                          marginInlineEnd: 4,
+                          borderColor: colour,
+                          backgroundColor: colour,
+                          color: getContrastTextColour(colour),
+                        }}
+                      >
+                        {selectedValue}
+                      </Tag>
+                    );
+                  }
+                : undefined
+            }
             popupRender={(menu) => (
               <div>
                 <div style={{ padding: '8px', textAlign: 'center' }}>
@@ -433,7 +679,7 @@ const Parameter = ({ parameter, form, toolName }) => {
           name={name}
           help={help}
           initialValue={value}
-          rules={[{ validator }]}
+          rules={[{ validator: validatorAsync }]}
           validateTrigger="onBlur"
           dependencies={parameter.depends_on || []}
           hasFeedback
@@ -443,10 +689,41 @@ const Parameter = ({ parameter, form, toolName }) => {
       );
     }
 
-    default:
+    case 'WhatIfNameParameter': {
       return (
-        <FormField name={name} help={help} initialValue={value}>
-          <Input />
+        <FormField
+          name={name}
+          help={help}
+          initialValue={value}
+          rules={[{ validator: validatorAsync }]}
+          validateTrigger="onBlur"
+          dependencies={parameter.depends_on || []}
+          hasFeedback
+        >
+          <Input placeholder="Enter a name for the what-if scenario" />
+        </FormField>
+      );
+    }
+
+    case 'StringParameter':
+    default:
+      if (type !== 'StringParameter') {
+        console.warn(`Unsupported parameter type: ${type}`);
+      }
+
+      return (
+        <FormField
+          name={name}
+          help={help}
+          initialValue={value}
+          {...(needs_validation && {
+            rules: [{ validator: validatorAsync }],
+            validateTrigger: 'onBlur',
+            dependencies: parameter.depends_on || [],
+            hasFeedback: true,
+          })}
+        >
+          <Input placeholder={nullable ? 'Leave blank for default' : null} />
         </FormField>
       );
   }
@@ -489,8 +766,6 @@ const convertFiltersToExtensions = (filters) => {
 export const OpenDialogInput = forwardRef(
   ({ form, name, type, onChange, filters = [], value, ...rest }, ref) => {
     const _value = value instanceof File ? value.name : value;
-
-    if (!isElectron()) return <i>Not supported in browser</i>;
 
     return (
       <Space.Compact block style={{ paddingBottom: 3 }}>

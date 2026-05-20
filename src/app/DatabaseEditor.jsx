@@ -25,6 +25,7 @@ import { arraysEqual } from 'utils';
 import { DatabaseChangesList } from 'features/database-editor/components/changes-list';
 import { redirectToSignIn } from 'lib/auth';
 import { isElectron } from 'utils/electron';
+import ErrorModal from 'components/ErrorModal';
 
 const DatabaseEditorErrorMessage = ({ error }) => {
   return (
@@ -144,6 +145,18 @@ const DatabaseContent = ({ message }) => {
         <DatabaseChangesList changes={changes} onSave={handleSave} />
         <DatabaseContainer />
       </div>
+      <ErrorModal
+        open={saveError != null}
+        title="Error Saving Database"
+        message={
+          <div>
+            An error occurred while saving the database. <br /> Ensure that
+            there are no validation errors and try again.
+          </div>
+        }
+        error={saveError}
+        onClose={() => setSaveError(null)}
+      />
     </Spin>
   );
 };

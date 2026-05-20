@@ -1,51 +1,18 @@
 import { Dropdown, Tooltip } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
-import useToolsStore from 'features/tools/stores/toolsStore';
+import { useToolList } from 'features/tools/hooks';
 
 import { DownOutlined } from '@ant-design/icons';
 
 import './Toolbar.css';
 
+import { useSelectTool } from 'features/project/stores/tool-card';
+import { AiIcon, ProIcon } from 'assets/icons';
 import {
-  DataManagementIcon,
-  SolarRadiationIcon,
-  OptimisationIcon,
-  UtilitiesIcon,
-  EnergyPotentialsIcon,
-  LifeCycleAnalysisIcon,
-  NetworksIcon,
-  ImportExportIcon,
-  PlugInIcon,
-  NumberCircleIcon,
-  AiIcon,
-  ProIcon,
-} from 'assets/icons';
-
-const IGNORED_SECTIONS = ['Visualisation'];
-
-const useFetchTools = () => {
-  const { toolList, fetchToolList } = useToolsStore();
-  const { status, tools } = toolList;
-
-  useEffect(() => {
-    fetchToolList();
-  }, [fetchToolList]);
-
-  return { status, tools };
-};
-
-const FALLBACK_ICON = <NumberCircleIcon number={'?'} />;
-const toolIconMap = {
-  'Data Management': <DataManagementIcon />,
-  'Solar Radiation Analysis': <SolarRadiationIcon />,
-  'Energy Demand Forecasting': <PlugInIcon />,
-  'Renewable Energy Potential Assessment': <EnergyPotentialsIcon />,
-  'Life Cycle Analysis': <LifeCycleAnalysisIcon />,
-  'Thermal Network Design': <NetworksIcon />,
-  'Energy Supply System Optimisation': <OptimisationIcon />,
-  Utilities: <UtilitiesIcon />,
-  'Import & Export': <ImportExportIcon />,
-};
+  TOOL_FALLBACK_ICON,
+  TOOL_ICON_MAP,
+  IGNORED_TOOL_SECTIONS,
+} from 'features/tools/constants/toolIcons';
 
 const ToolMenu = ({
   category,
@@ -56,7 +23,7 @@ const ToolMenu = ({
   customIcon,
 }) => {
   const [tooltipVisible, setTooltipVisible] = useState(false);
-  const icon = customIcon || toolIconMap?.[category] || FALLBACK_ICON;
+  const icon = customIcon || TOOL_ICON_MAP?.[category] || TOOL_FALLBACK_ICON;
 
   const items = useMemo(
     () =>
@@ -136,29 +103,29 @@ const CEAInsights = () => {
   );
 };
 
-const Toolbar = ({ onToolSelected }) => {
-  const { status, tools } = useFetchTools();
+const Toolbar = () => {
+  const { data: tools, isLoading, isError } = useToolList();
+  const selectTool = useSelectTool();
 
   const [showTooltip, setShowTooltip] = useState(true);
 
   const toolMenus = useMemo(() => {
-    return Object.keys(tools).map((category) => {
-      if (IGNORED_SECTIONS.includes(category)) return null;
-
-      return (
+    return Object.keys(tools || {})
+      .filter((category) => !IGNORED_TOOL_SECTIONS.includes(category))
+      .map((category) => (
         <ToolMenu
           key={category}
           category={category}
           tools={tools?.[category]}
-          onToolSelected={onToolSelected}
+          onToolSelected={selectTool}
           showTooltip={showTooltip}
           onMenuOpenChange={(value) => setShowTooltip(!value)}
         />
-      );
-    });
-  }, [tools, showTooltip, onToolSelected]);
+      ));
+  }, [tools, showTooltip, selectTool]);
 
-  if (status == 'fetching') return <div>Loading Tools...</div>;
+  if (isLoading) return <div>Loading Tools...</div>;
+  if (isError) return <div>Error loading tools...</div>;
 
   return (
     <div
