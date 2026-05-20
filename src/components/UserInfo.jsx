@@ -1,5 +1,5 @@
 import { Avatar, Badge } from 'antd';
-import { useUserInfo, useIsValidUser } from 'stores/userStore';
+import { useUserInfo, useIsValidUser } from 'stores/useUserQuery';
 import LogoutButton from 'features/auth/components/Login/LogoutButton';
 
 const UserInfoCard = () => {

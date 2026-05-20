@@ -11,7 +11,7 @@ import {
   useSaveToolParamsMutation,
 } from 'features/tools/hooks/mutations';
 import { useCreateJob } from 'features/jobs/stores/jobsStore';
-import { useSetShowLoginModal } from 'features/auth/stores/login-modal';
+import { redirectToSignIn } from 'lib/auth';
 
 export const ToolFormButtons = ({
   form,
@@ -31,9 +31,8 @@ export const ToolFormButtons = ({
     useSaveToolParamsMutation();
   const createJob = useCreateJob();
 
-  const setShowLoginModal = useSetShowLoginModal();
   const handleLogin = () => {
-    setShowLoginModal(true);
+    redirectToSignIn();
   };
 
   const runScript = async () => {
