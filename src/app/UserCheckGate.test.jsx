@@ -127,3 +127,21 @@ describe('a session appears while in demo mode', () => {
     expect(publicClient.get).not.toHaveBeenCalled();
   });
 });
+
+describe('unidentified User in proxy mode (VITE_AUTH_PROVIDER=proxy)', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  // Behind the Identity gateway there are no anonymous visitors: no identity
+  // means the session expired, so never fall back to the demo (and its login prompt).
+  it('does not enter demo mode', async () => {
+    vi.stubEnv('VITE_AUTH_PROVIDER', 'proxy');
+    publicClient.get.mockResolvedValue({ data: { scenarios: [] } });
+    mockUserQuery(null);
+
+    render(<UserCheckGate>content</UserCheckGate>);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(publicClient.get).not.toHaveBeenCalledWith('/demo/');
+    expect(useDemoStore.getState().demoMode).toBe(false);
+  });
+});

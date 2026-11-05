@@ -6,6 +6,7 @@ import LoginModal from 'features/auth/components/Login/LoginModal';
 import LoginButton from 'features/auth/components/Login/LoginButton';
 import LogoutButton from 'features/auth/components/Login/LogoutButton';
 import { isElectron, openExternal } from 'utils/electron';
+import { isProxyAuth } from 'lib/auth';
 
 const AUTH_URL = `${import.meta.env.VITE_AUTH_URL}`;
 
@@ -46,7 +47,7 @@ const UserInfoCard = () => {
 
   const handleClick = (e) => {
     e.preventDefault();
-    if (AUTH_URL !== '') {
+    if (!isProxyAuth() && AUTH_URL !== '') {
       if (isElectron()) openExternal(AUTH_URL);
       else window.location.href = AUTH_URL;
     }
@@ -109,7 +110,7 @@ const UserInfoCard = () => {
             ) : null}
           </div>
         </div>
-        <LogoutButton />
+        {isProxyAuth() ? null : <LogoutButton />}
       </div>
     </div>
   );
@@ -117,6 +118,9 @@ const UserInfoCard = () => {
 
 const UserInfo = () => {
   const loggedIn = useUserLoggedIn();
+
+  // Proxy auth: the gateway already signed the User in; there is no StackAuth cookie.
+  if (isProxyAuth()) return <UserInfoCard />;
 
   if (!loggedIn) {
     return (

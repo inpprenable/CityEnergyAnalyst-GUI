@@ -6,6 +6,7 @@ import Loading from 'components/Loading';
 import { useIsValidUser, useUserQuery } from 'stores/useUserQuery';
 import { useFetchServerLimits } from 'stores/serverStore';
 import { isElectron } from 'utils/electron';
+import { isProxyAuth } from 'lib/auth';
 import { publicClient } from 'lib/api/axios';
 import useDemoStore from 'stores/demoStore';
 import { useProjectStore } from 'features/project/stores/projectStore';
@@ -32,7 +33,9 @@ const useInitDemoStore = (userInfo) => {
 
     // Electron always manages its own local project storage and never
     // needs anonymous demo browsing - never enter demo mode there.
-    if (isElectron() || userInfo !== null) {
+    // Proxy auth: behind the gateway an unidentified User has an expired session,
+    // not an anonymous visitor, so never fall back to the public demo.
+    if (isElectron() || isProxyAuth() || userInfo !== null) {
       // A real session appeared - leave demo mode if we were in it.
       if (demoMode) {
         exitDemo();

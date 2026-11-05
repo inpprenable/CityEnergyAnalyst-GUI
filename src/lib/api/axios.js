@@ -1,5 +1,6 @@
 import axios from 'axios';
 
+import { renewGatewaySession, isProxyAuth } from 'lib/auth';
 import useDemoStore from 'stores/demoStore';
 import {
   PROJECT_HEADER,
@@ -229,3 +230,13 @@ apiClient.interceptors.request.use((config) => {
   if (config.data != null) config.data = stripFiles(config.data);
   return config;
 });
+
+// Proxy auth (Ascend fork): an unauthorised response means the gateway session
+// expired, so renew it through the gateway sign-in (see lib/auth.js). Every
+// backend client goes through the gateway, including "public" routes.
+[apiClient, publicClient, demoClient].forEach((client) =>
+  client.interceptors.response.use(undefined, (error) => {
+    if (isProxyAuth() && error?.response?.status === 401) renewGatewaySession();
+    return Promise.reject(error);
+  }),
+);

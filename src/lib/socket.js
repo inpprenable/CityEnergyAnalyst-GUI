@@ -1,6 +1,13 @@
 import { io } from 'socket.io-client';
 import { getAccessTokenStringFromCookies } from './api/axios';
 
+// socket.io-client treats the URL path as a namespace, but the backend serves only the
+// default namespace at <origin>/socket.io: keep the origin, drop any API path prefix
+// (e.g. VITE_CEA_URL='/api' behind the Ascend gateway). undefined means the current
+// origin; io('') would not (it resolves to an empty host).
+export const getSocketUrl = (ceaUrl) =>
+  /^https?:\/\//.test(ceaUrl) ? new URL(ceaUrl).origin : undefined;
+
 let socket = null;
 
 // Track connection readiness
@@ -8,7 +15,7 @@ let isConnected = false;
 const connectionCallbacks = [];
 
 const createSocket = () => {
-  const instance = io(`${import.meta.env.VITE_CEA_URL}`, {
+  const instance = io(getSocketUrl(`${import.meta.env.VITE_CEA_URL}`), {
     withCredentials: !!getAccessTokenStringFromCookies(),
 
     transports: ['websocket', 'polling'], // Try websocket first

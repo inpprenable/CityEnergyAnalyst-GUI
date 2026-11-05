@@ -43,6 +43,7 @@ import { usePanelResize } from 'hooks/usePanelResize';
 import { PanelResizeHandle } from 'components/PanelResizeHandle';
 import { useDemoMode } from 'stores/demoStore';
 import DemoBanner from 'components/DemoBanner';
+import { isProxyAuth } from 'lib/auth';
 
 // How much of the table the input editor shows when it opens. Enough to read at a glance
 // without the card swallowing the map; dragging the handle lifts the cap for good.
@@ -441,7 +442,8 @@ const ProjectOverlay = ({ project, scenarioName }) => {
                     </div>
                   )}
 
-                  {`${import.meta.env.VITE_AUTH_URL}` && !isElectron() ? (
+                  {(isProxyAuth() || `${import.meta.env.VITE_AUTH_URL}`) &&
+                  !isElectron() ? (
                     // FIXME: Login disabled for electron
                     <UserInfo />
                   ) : null}
