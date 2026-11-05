@@ -1,15 +1,20 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { LoadingOutlined } from '@ant-design/icons';
-import { Button, Spin } from 'antd';
+import { Alert, Button, Spin, Tag, message as antdMessage } from 'antd';
 import CenterSpinner from 'components/CenterSpinner';
+import { UUEN_BLUE } from 'constants/theme';
 import useDatabaseEditorStore, {
   FETCHING_STATUS,
-  FAILED_STATUS,
   SAVING_STATUS,
+  useDatabaseSelection,
+  useDatabaseLoadError,
+  DerivedConflictError,
 } from 'features/database-editor/stores/databaseEditorStore';
-import { AsyncError } from 'components/AsyncError';
+import { DerivedConflictModal } from 'features/database-editor/components/derived-conflict-modal';
+import { pathwayOverviewQueryKey } from 'features/pathway/hooks/usePathwayOverview';
 import { useProjectStore } from 'features/project/stores/projectStore';
-import ErrorBoundary from 'antd/es/alert/ErrorBoundary';
+import ErrorBoundary from 'utils/ReportingErrorBoundary';
 
 import './DatabaseEditor.css';
 import {
@@ -23,9 +28,11 @@ import { ExportDatabaseButton } from 'features/database-editor/components/export
 import { ImportDatabaseButton } from 'features/database-editor/components/import-button';
 import { arraysEqual } from 'utils';
 import { DatabaseChangesList } from 'features/database-editor/components/changes-list';
-import { redirectToSignIn } from 'lib/auth';
+import { useSetShowLoginModal } from 'features/auth/stores/login-modal';
+import LoginModal from 'features/auth/components/Login/LoginModal';
 import { isElectron } from 'utils/electron';
 import ErrorModal from 'components/ErrorModal';
+import { useDemoMode } from 'stores/demoStore';
 
 const DatabaseEditorErrorMessage = ({ error }) => {
   return (
@@ -48,6 +55,8 @@ const DatabaseEditorErrorMessage = ({ error }) => {
 
 const DatabaseEditor = () => {
   const scenarioName = useProjectStore((state) => state.scenario);
+  const childScenario = useProjectStore((state) => state.childScenario);
+  const demoMode = useDemoMode();
   const isEmpty = useDatabaseEditorStore((state) => state.isEmpty);
   const databaseValidation = useDatabaseEditorStore(
     (state) => state.databaseValidation,
@@ -83,17 +92,38 @@ const DatabaseEditor = () => {
   return (
     <div className="cea-database-editor">
       <div className="cea-database-editor-header">
-        <h2>Database Editor</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {/* Only show import/export buttons in browser */}
-          {!isElectron() && !isEmpty && !isValidating && (
-            <>
-              <ImportDatabaseButton />
-              <ExportDatabaseButton />
-            </>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <h2>Database Editor</h2>
+          {/* Every request carries the inspected state, so this edits that
+          state's own database -- nothing else on this page shows it. */}
+          {childScenario?.year != null && (
+            <Tag
+              color={UUEN_BLUE}
+              variant="solid"
+              style={{ borderRadius: 999, marginInlineEnd: 0 }}
+            >
+              Editing State {childScenario.year} &middot;{' '}
+              {childScenario.pathway_name}
+            </Tag>
           )}
-          <RefreshDatabaseButton isLoading={isValidating} />
         </div>
+        {/* Demo scenarios are a fixed, read-only allowlist - there's
+        nothing to import, export, or refresh, so show a notice in place
+        of those actions instead of just leaving an empty gap. */}
+        {demoMode ? (
+          <Alert type="info" showIcon message="Read-only demo scenario" />
+        ) : (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {/* Only show import/export buttons in browser. */}
+            {!isElectron() && !isEmpty && !isValidating && (
+              <>
+                <ImportDatabaseButton />
+                <ExportDatabaseButton />
+              </>
+            )}
+            <RefreshDatabaseButton isLoading={isValidating} />
+          </div>
+        )}
       </div>
       {isValidating ? (
         <CenterSpinner
@@ -109,18 +139,72 @@ const DatabaseEditor = () => {
 };
 
 const DatabaseContent = ({ message }) => {
-  const { status, error } = useDatabaseEditorStore((state) => state.status);
+  const { status } = useDatabaseEditorStore((state) => state.status);
   const saveDatabaseState = useDatabaseEditorStore(
     (state) => state.saveDatabaseState,
   );
+  const setShowLoginModal = useSetShowLoginModal();
+  const [saveError, setSaveError] = useState(null);
+  const queryClient = useQueryClient();
+  const scenarioName = useProjectStore((state) => state.scenario);
+  const childScenario = useProjectStore((state) => state.childScenario);
 
   const changes = useDatabaseEditorStore((state) => state.changes);
-  const handleSave = async () => {
+  // Discard = reload from disk. It clears `changes` as part of the fetch, and unlike
+  // `initDatabaseState` it keeps the user on the dataset they were editing.
+  const refreshDatabaseData = useDatabaseEditorStore(
+    (state) => state.refreshDatabaseData,
+  );
+  const [derivedConflicts, setDerivedConflicts] = useState(null);
+
+  const handleSave = async (options) => {
     if (status === SAVING_STATUS) return;
     try {
-      await saveDatabaseState();
+      await saveDatabaseState(options);
+      setDerivedConflicts(null);
+
+      // The archetype-lock drift check (`useArchetypeDrift`) compares the live construction-type
+      // database against every building's current envelope/hvac/supply row -- stale data here
+      // would show a building as drifted (or not) against a database that no longer exists.
+      // Unconditional, not gated on `lastRemap`: an edit to a `const_type` no building currently
+      // uses still changes what a *future* selection of it would mean, and this table has no
+      // other invalidation path (it is its own query key, separate from the Database Editor's
+      // Zustand store).
+      queryClient.invalidateQueries({ queryKey: ['inputs-databases'] });
+
+      // A save inside a pathway state marks it custom on the server: refresh the pathway
+      // overview so the timeline shows it (as an input save does in `useSaveInputs`).
+      if (childScenario?.year != null) {
+        queryClient.invalidateQueries({
+          queryKey: pathwayOverviewQueryKey(scenarioName),
+        });
+      }
+
+      // While the scenario is locked, a save that touched an archetype the mapper reads
+      // re-runs it for the buildings that reference it (see `saveDatabaseState`). Read the
+      // fresh value directly rather than through the hook's selector, which will not have
+      // re-rendered yet at this point in the same tick.
+      const { lastRemap } = useDatabaseEditorStore.getState();
+      if (lastRemap?.buildings?.length) {
+        const count = lastRemap.buildings.length;
+        antdMessage.info(
+          `Re-mapped ${count} building${count === 1 ? '' : 's'} to the updated archetypes.`,
+        );
+        // The derived tables on disk just changed, and the lock's `mapped_at` advanced --
+        // both cached by the input editor under these keys (see `useArchetypeLock.js`, which
+        // invalidates the same two on a re-lock for the same reason).
+        queryClient.invalidateQueries({ queryKey: ['inputs'] });
+        queryClient.invalidateQueries({ queryKey: ['archetype-lock'] });
+      } else if (lastRemap?.error) {
+        antdMessage.warning(
+          `The database was saved, but re-mapping the affected buildings failed: ${lastRemap.error}`,
+        );
+      }
     } catch (error) {
-      if (error.response?.status === 401) redirectToSignIn();
+      if (error instanceof DerivedConflictError)
+        setDerivedConflicts(error.conflicts);
+      else if (error?.response?.status === 401) setShowLoginModal(true);
+      else setSaveError(error);
     }
   };
 
@@ -131,7 +215,6 @@ const DatabaseContent = ({ message }) => {
         tip="Loading Databases..."
       />
     );
-  if (status === FAILED_STATUS) return <AsyncError error={error} />;
 
   return (
     <Spin
@@ -142,9 +225,19 @@ const DatabaseContent = ({ message }) => {
       <div className="cea-database-editor-content">
         {/* <DatabaseTopMenu /> */}
         {message && <DatabaseEditorErrorMessage error={message} />}
-        <DatabaseChangesList changes={changes} onSave={handleSave} />
+        <DatabaseChangesList
+          changes={changes}
+          onSave={() => handleSave()}
+          onDiscard={() => refreshDatabaseData()}
+        />
         <DatabaseContainer />
       </div>
+      <LoginModal />
+      <DerivedConflictModal
+        conflicts={derivedConflicts}
+        onConfirm={() => handleSave({ overwriteDerived: true })}
+        onCancel={() => setDerivedConflicts(null)}
+      />
       <ErrorModal
         open={saveError != null}
         title="Error Saving Database"
@@ -166,27 +259,43 @@ const USE_TYPES_DATABASE = ['ARCHETYPES', 'USE'];
 const CONVERSION_DATABASE = ['COMPONENTS', 'CONVERSION'];
 const LIBRARY_DATABASE = '_LIBRARY';
 
-const EmptyDatabaseState = () => {
-  return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minHeight: '400px',
-        padding: '48px',
-        textAlign: 'center',
-      }}
-    >
-      <h2 style={{ marginBottom: '8px' }}>No Database Found</h2>
-      <p style={{ color: '#666', marginBottom: '24px', maxWidth: '500px' }}>
-        Upload a database file to get started.
-      </p>
-      {!isElectron() && <ImportDatabaseButton />}
-    </div>
-  );
-};
+const NoTablesPanel = ({ title, children }) => (
+  <div
+    style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: '400px',
+      padding: '48px',
+      textAlign: 'center',
+    }}
+  >
+    <h2 style={{ marginBottom: '8px' }}>{title}</h2>
+    {children}
+  </div>
+);
+
+/** Shown when the database exists but could not be read. The reason is in the message area
+ * above; this only explains why there are no tables, and offers a retry. */
+const UnreadableDatabaseState = () => (
+  <NoTablesPanel title="Database could not be read">
+    <p style={{ color: '#666', marginBottom: '24px', maxWidth: '600px' }}>
+      See the message above for the problem. Correct it in the database files,
+      then refresh.
+    </p>
+    <RefreshDatabaseButton />
+  </NoTablesPanel>
+);
+
+const EmptyDatabaseState = () => (
+  <NoTablesPanel title="No Database Found">
+    <p style={{ color: '#666', marginBottom: '24px', maxWidth: '500px' }}>
+      Upload a database file to get started.
+    </p>
+    {!isElectron() && <ImportDatabaseButton />}
+  </NoTablesPanel>
+);
 
 const DatabaseContainer = () => {
   // Database structure:
@@ -198,17 +307,13 @@ const DatabaseContainer = () => {
 
   const data = useDatabaseEditorStore((state) => state.data);
   const isEmpty = useDatabaseEditorStore((state) => state.isEmpty);
+  const loadError = useDatabaseLoadError();
   // TODO: Move state to url query params
-  const [selectedDomain, setSelectedDomain] = useState({
-    domain: null,
-    category: null,
-  });
-  const [selectedDataset, setSelectedDataset] = useState(null);
-
-  const onDomainSelect = useCallback((domain) => {
-    setSelectedDomain(domain);
-    setSelectedDataset(null);
-  }, []);
+  const selection = useDatabaseSelection();
+  const onDomainSelect = useDatabaseEditorStore((state) => state.setSelection);
+  const setSelectedDataset = useDatabaseEditorStore(
+    (state) => state.setSelectedDataset,
+  );
 
   // FIXME: Backend does not return schema for database
   // if (!schema?.[name])
@@ -216,24 +321,27 @@ const DatabaseContainer = () => {
 
   const domains = Object.keys(data ?? {}).map((name) => name.toUpperCase());
 
-  // Show empty state if database is empty
-  if (isEmpty || domains.length === 0) return <EmptyDatabaseState />;
+  // Only stand in for the tables when there are none: a partial failure (the schema, say)
+  // still leaves an editable database, and the message area already carries the reason.
+  if (domains.length === 0)
+    // A failed read is not an empty database -- "upload one to get started" would send the
+    // user off to fix the wrong thing.
+    return loadError ? <UnreadableDatabaseState /> : <EmptyDatabaseState />;
+
+  if (isEmpty) return <EmptyDatabaseState />;
 
   // Ensure first level keys of data are DOMAINS
   if (!arraysEqual(domains, DOMAINS)) return <div>Invalid data</div>;
 
   const domainCategory =
-    selectedDomain.domain && selectedDomain.category
-      ? [
-          selectedDomain.domain.toUpperCase(),
-          selectedDomain.category.toUpperCase(),
-        ]
+    selection.domain && selection.category
+      ? [selection.domain.toUpperCase(), selection.category.toUpperCase()]
       : null;
-  const categoryData = data?.[selectedDomain.domain]?.[selectedDomain.category];
+  const categoryData = data?.[selection.domain]?.[selection.category];
   const categoryDatasets = Object.keys(categoryData ?? {});
 
   // Set first dataset if none is selected
-  const activeDataset = selectedDataset ?? categoryDatasets?.[0];
+  const activeDataset = selection.dataset ?? categoryDatasets?.[0];
   const dataset = categoryData?.[activeDataset];
 
   return (
@@ -245,7 +353,7 @@ const DatabaseContainer = () => {
               key={name}
               name={name}
               categories={Object.keys(data[name])}
-              active={selectedDomain}
+              active={selection}
               onSelect={onDomainSelect}
             />
           ))}

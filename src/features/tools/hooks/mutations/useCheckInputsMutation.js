@@ -1,8 +1,9 @@
 import { useMutation } from '@tanstack/react-query';
-import { apiClient } from 'lib/api/axios';
+import { getScenarioClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 import { TOOLS_MUTATION_KEYS } from '../../constants/queryKeys';
 
-export function useCheckInputsMutation() {
+export function useCheckInputsMutation(scenarioContext) {
   return useMutation({
     mutationKey: [TOOLS_MUTATION_KEYS.CHECK_INPUTS],
     mutationFn: async ({ tool, parameters }) => {
@@ -12,10 +13,12 @@ export function useCheckInputsMutation() {
       if (parameters == null) {
         throw new Error('Parameters not provided for checking missing inputs.');
       }
+
       try {
-        const response = await apiClient.post(
-          `/api/tools/${tool}/check`,
+        const response = await getScenarioClient().post(
+          `/tools/${tool}/check`,
           parameters,
+          { headers: scenarioHeaders(scenarioContext) },
         );
         return response.data;
       } catch (err) {

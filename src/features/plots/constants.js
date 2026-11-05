@@ -1,5 +1,6 @@
 import { DotChartOutlined } from '@ant-design/icons';
 import {
+  ArchitectureIcon,
   SolarRadiationIcon,
   NetworksIcon,
   PlugInIcon,
@@ -12,6 +13,7 @@ import {
 } from 'assets/icons';
 import {
   DEMAND,
+  BUILDING_ARCHITECTURE,
   FINAL_ENERGY,
   SOLAR_IRRADIATION,
   RENEWABLE_ENERGY_POTENTIALS,
@@ -118,6 +120,23 @@ export const VIEW_PLOT_RESULTS = {
 
 export const PLOT_SCRIPTS = Object.values(VIEW_PLOT_RESULTS).filter(Boolean);
 
+// Maps script name to a plot tool script to open on completion
+export const VIEW_TOOL_RESULTS = {
+  'pathway-simulations': 'plot-pathway-emission-timeline',
+};
+
+// Build a prefill patch for the target plot form from a completed job's
+// parameters. Returns null when nothing worth seeding is available.
+export const buildPlotToolPrefillFromJob = (job) => {
+  if (!job?.parameters) return null;
+  if (job.script === 'pathway-simulations') {
+    const name = job.parameters['existing-pathway-name'];
+    if (!name) return null;
+    return { 'existing-pathway-names': [name] };
+  }
+  return null;
+};
+
 // Labels matching scripts.yml (without the "Plot - " prefix)
 export const PLOT_LABELS = {
   [DEMAND]: 'Building Energy Demand',
@@ -128,6 +147,7 @@ export const PLOT_LABELS = {
   [EMISSIONS_EMBODIED]: 'Lifecycle Emissions',
   [EMISSIONS_OPERATIONAL]: 'Operational Emissions',
   [EMISSION_TIMELINE]: 'Emission Timeline',
+  [PATHWAY_EMISSION_TIMELINE]: 'Pathway Emission Timeline',
   [SUPPLY_SYSTEM]: 'Supply System',
   [COST_BREAKDOWN]: 'Cost Breakdown',
   [COST_SANKEY]: 'System Cost Sankey',
@@ -140,6 +160,17 @@ export const PLOT_LABELS = {
 // A group may have `keys` (flat list) or `subgroups` (nested sub-features).
 export const PLOT_GROUPS = [
   {
+    label: 'Building Architecture',
+    icon: ArchitectureIcon,
+    // KPI-only group for now — no plot family lives under this
+    // key. Surfaces in the KPI picker (`KpiPicker.jsx`) so
+    // architecture KPIs (GFA / conditioned share / roof area)
+    // get their own section instead of being lumped under
+    // demand. Plots authored against this key in the future
+    // slot in automatically.
+    keys: [BUILDING_ARCHITECTURE],
+  },
+  {
     label: 'Energy Demand Forecasting',
     icon: iconMap[DEMAND],
     keys: [DEMAND, COMFORT_CHART],
@@ -150,19 +181,29 @@ export const PLOT_GROUPS = [
     keys: [RENEWABLE_ENERGY_POTENTIALS],
   },
   {
-    label: 'Life Cycle Analysis',
+    label: 'Thermal Networks',
+    icon: iconMap[THERMAL_NETWORK],
+    keys: [THERMAL_NETWORK],
+  },
+  {
+    label: 'Life Cycle Analysis (LCA)',
     icon: iconMap[FINAL_ENERGY],
     subgroups: [
       {
-        label: 'Energy by Carrier',
+        label: 'LCA Part 1: Energy by Carrier',
         keys: [FINAL_ENERGY, ENERGY_SANKEY, LDC_COMPONENT],
       },
       {
-        label: 'GHG Emissions',
-        keys: [EMISSIONS_EMBODIED, EMISSIONS_OPERATIONAL, EMISSION_TIMELINE],
+        label: 'LCA Part 2a: GHG Emissions',
+        keys: [
+          EMISSIONS_EMBODIED,
+          EMISSIONS_OPERATIONAL,
+          EMISSION_TIMELINE,
+          PATHWAY_EMISSION_TIMELINE,
+        ],
       },
-      { label: 'Costs', keys: [COST_BREAKDOWN, COST_SANKEY] },
-      { label: 'Heat Rejection', keys: [ANTHROPOGENIC_HEAT] },
+      { label: 'LCA Part 2b: Costs', keys: [COST_BREAKDOWN, COST_SANKEY] },
+      { label: 'LCA Part 2c: Heat Rejection', keys: [ANTHROPOGENIC_HEAT] },
     ],
   },
   {

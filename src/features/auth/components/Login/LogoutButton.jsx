@@ -1,7 +1,22 @@
 import { Button } from 'antd';
-import { redirectToSignOut } from 'lib/auth';
+import { apiClient } from 'lib/api/axios';
+
+const logout = async () => {
+  try {
+    const resp = await apiClient.delete('/user/logout');
+    console.log('Logout:', resp.data);
+    return true;
+  } catch (error) {
+    console.log('Error logging out:', error);
+  }
+};
 
 const LogoutButton = () => {
+  const handleLogout = async () => {
+    const success = await logout();
+    if (success) window.location.reload();
+  };
+
   return (
     <div
       style={{
@@ -11,7 +26,7 @@ const LogoutButton = () => {
         fontSize: 12,
       }}
     >
-      <Button size="small" onClick={redirectToSignOut}>
+      <Button size="small" onClick={handleLogout}>
         Logout
       </Button>
     </div>

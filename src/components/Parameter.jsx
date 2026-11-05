@@ -17,11 +17,13 @@ import {
   Form,
 } from 'antd';
 import { checkExist } from 'utils/file';
-import { forwardRef, useCallback } from 'react';
+import { readCsvHeaderColumns } from 'utils/csv';
+import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 
 import { isElectron, openDialog } from 'utils/electron';
 import { SelectWithFileDialog } from 'features/scenario/components/CreateScenarioForms/FormInput';
-import { apiClient } from 'lib/api/axios';
+import { getScenarioClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 import { useMapStore } from 'features/map/stores/mapStore';
 import BuildingsParameter from 'components/BuildingsParameter';
 
@@ -40,6 +42,41 @@ export const FormField = ({ name, help, children, ...props }) => {
     </Form.Item>
   );
 };
+
+// Parameters of a tool that only mean something together: either all are set or
+// none is. The backend enforces this too, but only once the job is running.
+const ALL_OR_NONE_GROUPS = {
+  emissions: [
+    [
+      'grid-decarbonise-reference-year',
+      'grid-decarbonise-target-year',
+      'grid-decarbonise-target-emission-factor',
+    ],
+  ],
+};
+
+const isBlank = (value) =>
+  value === undefined || value === null || value === '';
+
+const allOrNoneGroup = (toolName, name) =>
+  ALL_OR_NONE_GROUPS[toolName]?.find((group) => group.includes(name));
+
+// antd rule for a member of an all-or-none group: blank is only an error while
+// another member of the group has a value.
+const allOrNoneRule =
+  (group, name) =>
+  ({ getFieldValue }) => ({
+    validator: (_, value) => {
+      if (!isBlank(value)) return Promise.resolve();
+      const filled = group.filter(
+        (other) => other !== name && !isBlank(getFieldValue(other)),
+      );
+      if (filled.length === 0) return Promise.resolve();
+      return Promise.reject(
+        `Required because ${filled.join(', ')} is set. Fill this in, or clear ${filled.length > 1 ? 'them' : 'it'}.`,
+      );
+    },
+  });
 
 const getContrastTextColour = (hexColour) => {
   if (typeof hexColour !== 'string') return '#000000';
@@ -65,51 +102,164 @@ const useParameterAsyncValidation = ({
   name,
   form,
   nullable,
+  scenarioContext,
 }) => {
-  // Create async validator for Ant Design Form.Item rules
+  const timerRef = useRef(null);
+  const cancelRef = useRef(null);
+  const cancelledRef = useRef({ value: false });
+
+  // scenarioContext can be a fresh object literal every render (see Tool.jsx's
+  // scenarioOverride), so key invalidation on its primitives, not its identity.
+  const { project, scenarioName, childScenario } = scenarioContext ?? {};
+
+  // A validation scheduled under the previous scenario must never land against the
+  // newly-active one: mark it cancelled so its timeout/response is a no-op instead
+  // of calling form.setFields or settling the validator promise late.
+  useEffect(() => {
+    return () => {
+      cancelledRef.current.value = true;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (cancelRef.current) cancelRef.current();
+    };
+  }, [project, scenarioName, childScenario]);
+
   const validator = useCallback(
-    async (_, fieldValue) => {
-      // Skip validation if not needed
+    (_, fieldValue) => {
       if (!needs_validation || !toolName || !name) return Promise.resolve();
 
-      // Skip validation if field is nullable and value is empty
       if (
         nullable &&
         (fieldValue === null || fieldValue === undefined || fieldValue === '')
       )
         return Promise.resolve();
 
-      try {
-        const formValues = form.getFieldsValue();
-        const response = await apiClient.post(
-          `/api/tools/${toolName}/validate-field`,
-          {
-            parameter_name: name,
-            value: fieldValue,
-            form_values: formValues,
-          },
-        );
+      // Cancel previous debounced validation so antd's
+      // form.validateFields() never hangs on an orphaned promise.
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (cancelRef.current) cancelRef.current();
 
-        if (response.data.valid) {
-          return Promise.resolve();
-        } else {
-          return Promise.reject(new Error(response.data.error));
-        }
-      } catch (error) {
-        const errorMessage =
-          error?.response?.data?.error || error?.message || 'Validation failed';
-        return Promise.reject(new Error(errorMessage));
-      }
+      const cancelled = { value: false };
+      cancelledRef.current = cancelled;
+
+      return new Promise((resolve, reject) => {
+        cancelRef.current = resolve;
+        timerRef.current = setTimeout(async () => {
+          cancelRef.current = null;
+          try {
+            const formValues = form.getFieldsValue();
+            const response = await getScenarioClient().post(
+              `/tools/${toolName}/validate-field`,
+              {
+                parameter_name: name,
+                value: fieldValue,
+                form_values: formValues,
+              },
+              { headers: scenarioHeaders(scenarioContext) },
+            );
+
+            if (cancelled.value) return;
+
+            if (response.data.valid) {
+              const rawWarnings = response.data.warnings ?? [];
+              const messages = rawWarnings
+                .filter((w) => w.field === name)
+                .map((w) => w.message);
+              requestAnimationFrame(() => {
+                if (!cancelled.value)
+                  form.setFields([{ name, warnings: messages }]);
+              });
+              resolve();
+            } else {
+              reject(new Error(response.data.error));
+            }
+          } catch (error) {
+            if (cancelled.value) return;
+            const errorMessage =
+              error?.response?.data?.error ||
+              error?.message ||
+              'Validation failed';
+            reject(new Error(errorMessage));
+          }
+        }, 400);
+      });
     },
-    [needs_validation, toolName, name, form, nullable],
+    [needs_validation, toolName, name, form, nullable, scenarioContext],
   );
 
   return validator;
 };
 
-const Parameter = ({ parameter, form, toolName }) => {
-  const { name, type, value, choices, nullable, help, needs_validation } =
-    parameter;
+// Why a choice-backed parameter can legitimately have nothing to offer.
+// Keyed by parameter `type`; falls back to the generic message below.
+// The dropdown is scoped to the selected scenario, so "empty" almost always
+// means "the feature that produces these hasn't been run here yet" — say so
+// rather than leaving the user to guess.
+const NO_CHOICES_MESSAGES = {
+  GenerationParameter: 'No generations found. Run Optimisation first.',
+  NetworkLayoutChoiceParameter:
+    'No network layouts found in this scenario. Run Thermal Network Part 1: Layout first.',
+  NetworkLayoutMultiChoiceParameter:
+    'No network layouts found in this scenario. Run Thermal Network Part 1: Layout first.',
+  ComponentMultiChoiceParameter:
+    'No supply components found. Select a what-if scenario and scale first.',
+};
+
+// WhatIfNameChoiceParameter / WhatIfNameMultiChoiceParameter carry a `mode` (see
+// WhatIfNameChoicesMixin, backend config.py) naming which what-if output the dropdown
+// requires, so the "run this first" hint names the right tool instead of always
+// pointing at Final Energy. `mode` is the literal underscored value from each
+// parameter's `.mode` config key (final_energy, emissions, costs, heat_rejection) --
+// match WHATIF_MODE_LABELS' keys to that, not a hyphenated/display form.
+// `tool` must match the tool's `label` in the backend's scripts.yml.
+const WHATIF_MODE_LABELS = {
+  final_energy: {
+    results: 'energy by carrier',
+    tool: 'LCA Part 1: Energy by Carrier',
+  },
+  emissions: { results: 'GHG emissions', tool: 'LCA Part 2a: GHG Emissions' },
+  costs: { results: 'costs', tool: 'LCA Part 2b: Costs' },
+  heat_rejection: {
+    results: 'heat rejection',
+    tool: 'LCA Part 2c: Heat Rejection',
+  },
+};
+
+const whatIfNoChoicesMessage = (mode) => {
+  const { results, tool } =
+    WHATIF_MODE_LABELS[mode] ?? WHATIF_MODE_LABELS.final_energy;
+  return `No what-if scenarios with ${results} results found in this scenario. Run ${tool} first.`;
+};
+
+const noChoicesMessage = (type, mode) => {
+  if (
+    type === 'WhatIfNameChoiceParameter' ||
+    type === 'WhatIfNameMultiChoiceParameter'
+  ) {
+    return whatIfNoChoicesMessage(mode);
+  }
+  return (
+    NO_CHOICES_MESSAGES[type] ?? 'There are no valid choices for this input'
+  );
+};
+
+const Parameter = ({
+  parameter,
+  form,
+  toolName,
+  disabled: paramDisabled,
+  scenarioContext,
+}) => {
+  const {
+    name,
+    type,
+    value,
+    choices,
+    nullable,
+    help,
+    needs_validation,
+    mode,
+    source_parameter,
+  } = parameter;
   const { setFieldsValue } = form;
   const constructionColorMap = useMapStore(
     (state) => state.constructionColorMap,
@@ -121,12 +271,14 @@ const Parameter = ({ parameter, form, toolName }) => {
     name,
     form,
     nullable,
+    scenarioContext,
   });
 
   switch (type) {
     case 'IntegerParameter':
     case 'RealParameter': {
       const stringValue = value !== null ? value.toString() : '';
+      const group = allOrNoneGroup(toolName, name);
       const regex =
         type === 'IntegerParameter'
           ? /^-?([1-9][0-9]*|0)$/
@@ -150,10 +302,15 @@ const Parameter = ({ parameter, form, toolName }) => {
                 return regex.test(num) ? Number(num) : NaN;
               },
             },
+            ...(group ? [allOrNoneRule(group, name)] : []),
           ]}
+          dependencies={group?.filter((other) => other !== name)}
           initialValue={stringValue}
         >
-          <Input placeholder={nullable ? 'Leave blank for default' : null} />
+          <Input
+            placeholder={nullable ? 'Leave blank for default' : null}
+            disabled={paramDisabled}
+          />
         </FormField>
       );
     }
@@ -260,6 +417,41 @@ const Parameter = ({ parameter, form, toolName }) => {
         </FormField>
       );
     }
+    case 'CsvColumnNameParameter': {
+      return (
+        <FormField
+          name={name}
+          help={help}
+          rules={[
+            {
+              required: !nullable,
+              message: 'Please select a column',
+            },
+            // A file without a column can't be read: the backend rejects it,
+            // but only after the job has started.
+            ({ getFieldValue }) => ({
+              validator: (_, column) => {
+                if (!source_parameter || !isBlank(column))
+                  return Promise.resolve();
+                if (isBlank(getFieldValue(source_parameter)))
+                  return Promise.resolve();
+                return Promise.reject(
+                  `Select the column of the ${source_parameter} file to use`,
+                );
+              },
+            }),
+          ]}
+          dependencies={source_parameter ? [source_parameter] : undefined}
+          initialValue={value}
+        >
+          <CsvColumnSelect
+            form={form}
+            sourceParameter={source_parameter}
+            nullable={nullable}
+          />
+        </FormField>
+      );
+    }
     case 'NetworkLayoutChoiceParameter':
     case 'DistrictSupplyTypeParameter':
     case 'ChoiceParameter':
@@ -278,13 +470,12 @@ const Parameter = ({ parameter, form, toolName }) => {
 
       const optionsValidator = (_, value) => {
         if (choices == null || choices.length === 0) {
+          // Generations block the form even when nullable — running the tool
+          // without one is never meaningful.
           if (type === 'GenerationParameter')
-            return Promise.reject(
-              'No generations found. Run optimization first.',
-            );
+            return Promise.reject(NO_CHOICES_MESSAGES.GenerationParameter);
 
-          if (!nullable)
-            return Promise.reject('There are no valid choices for this input');
+          if (!nullable) return Promise.reject(noChoicesMessage(type, mode));
           return Promise.resolve();
         }
 
@@ -319,7 +510,10 @@ const Parameter = ({ parameter, form, toolName }) => {
         </FormField>
       );
     }
-    case 'BuildingsParameter': {
+    case 'BuildingsParameter':
+    case 'OptionalBuildingsParameter':
+    case 'PathwayConstructBuildingsParameter':
+    case 'PathwayDemolishBuildingsParameter': {
       return (
         <BuildingsParameter
           name={name}
@@ -336,9 +530,12 @@ const Parameter = ({ parameter, form, toolName }) => {
     case 'MultiChoiceFeedstockParameter':
     case 'MultiSystemParameter':
     case 'ColumnMultiChoiceParameter':
+    case 'EnergyCarrierMultiChoiceParameter':
     case 'InterventionTemplateMultiChoiceParameter':
     case 'NetworkLayoutMultiChoiceParameter':
     case 'ScenarioNameMultiChoiceParameter':
+    case 'SimulatedPathwayMultiChoiceParameter':
+    case 'SubfolderMultiChoiceParameter':
     case 'WhatIfNameMultiChoiceParameter':
     case 'SolarPanelMultiChoiceParameter':
     case 'ComponentMultiChoiceParameter': {
@@ -376,9 +573,7 @@ const Parameter = ({ parameter, form, toolName }) => {
               validator: (_, value) => {
                 if (choices == null || choices.length === 0) {
                   if (!nullable)
-                    return Promise.reject(
-                      'There are no valid choices for this input',
-                    );
+                    return Promise.reject(noChoicesMessage(type, mode));
                   return Promise.resolve();
                 }
 
@@ -421,6 +616,7 @@ const Parameter = ({ parameter, form, toolName }) => {
             style={{ width: '100%' }}
             placeholder={'Nothing Selected'}
             maxTagCount={10}
+            disabled={paramDisabled}
             popupRender={(menu) => (
               <div>
                 <div style={{ padding: '8px', textAlign: 'center' }}>
@@ -649,7 +845,7 @@ const Parameter = ({ parameter, form, toolName }) => {
           initialValue={value}
           valuePropName="checked"
         >
-          <Switch />
+          <Switch disabled={paramDisabled} />
         </FormField>
       );
 
@@ -679,12 +875,15 @@ const Parameter = ({ parameter, form, toolName }) => {
           name={name}
           help={help}
           initialValue={value}
-          rules={[{ validator: validatorAsync }]}
-          validateTrigger="onBlur"
+          rules={paramDisabled ? [] : [{ validator: validatorAsync }]}
+          validateTrigger={['onChange', 'onBlur']}
           dependencies={parameter.depends_on || []}
-          hasFeedback
+          hasFeedback={!paramDisabled}
         >
-          <Input placeholder="Enter a name for the network" />
+          <Input
+            placeholder="Enter a name for the network"
+            disabled={paramDisabled}
+          />
         </FormField>
       );
     }
@@ -695,12 +894,15 @@ const Parameter = ({ parameter, form, toolName }) => {
           name={name}
           help={help}
           initialValue={value}
-          rules={[{ validator: validatorAsync }]}
-          validateTrigger="onBlur"
+          rules={paramDisabled ? [] : [{ validator: validatorAsync }]}
+          validateTrigger={['onChange', 'onBlur']}
           dependencies={parameter.depends_on || []}
-          hasFeedback
+          hasFeedback={!paramDisabled}
         >
-          <Input placeholder="Enter a name for the what-if scenario" />
+          <Input
+            placeholder="Enter a name for the what-if scenario"
+            disabled={paramDisabled}
+          />
         </FormField>
       );
     }
@@ -803,12 +1005,15 @@ export const UploadDialogInput = ({
   value,
   ...rest
 }) => {
+  // Anything other than a File or a path string (e.g. a stale serialised File object) counts
+  // as "no file chosen" rather than being rendered as a React child.
   const _value = value instanceof File ? value.name : value;
+  const hasFile = value instanceof File || (typeof value === 'string' && value);
   const extensions = convertFiltersToExtensions(filters);
 
   if (isElectron()) return <div>Upload not supported</div>;
 
-  if (!value)
+  if (!hasFile)
     return (
       <UploadInput
         form={form}
@@ -850,6 +1055,72 @@ export const UploadDialogInput = ({
   );
 };
 UploadDialogInput.displayName = 'UploadDialogInput';
+
+// Column-name picker paired with a sibling InputFileParameter CSV upload
+// (`sourceParameter`, from CsvColumnNameParameter.source-parameter in default.config -- see
+// cea/analysis/lca/CLAUDE.md's "Grid Emission Intensity Override"). Reads the header row
+// client-side from the sibling field's selected File (web upload mode only -- see
+// utils/csv.js) so the user picks a real column name instead of typing one blind. Falls back
+// to a free-text input when there's nothing to parse yet: no file chosen, an Electron file
+// path rather than a browser File object, or a parse failure. The backend still validates the
+// final choice against the actual file when the job runs.
+export const CsvColumnSelect = ({
+  form,
+  sourceParameter,
+  value,
+  onChange,
+  nullable,
+}) => {
+  const sourceValue = Form.useWatch(
+    sourceParameter ?? '__no_source_parameter__',
+    form,
+  );
+  const [columns, setColumns] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!(sourceValue instanceof File)) {
+      setColumns([]);
+      return undefined;
+    }
+
+    readCsvHeaderColumns(sourceValue)
+      .then((cols) => {
+        if (!cancelled) setColumns(cols);
+      })
+      .catch((e) => {
+        console.error('Could not read CSV header for column preview:', e);
+        if (!cancelled) setColumns([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceValue]);
+
+  if (columns.length === 0) {
+    return (
+      <Input
+        value={value}
+        onChange={(e) => onChange?.(e.target.value)}
+        placeholder="Upload the CSV above to see column names"
+      />
+    );
+  }
+
+  return (
+    <Select
+      value={value || undefined}
+      onChange={onChange}
+      options={columns.map((column) => ({ label: column, value: column }))}
+      placeholder={nullable ? 'Nothing Selected' : 'Select a column'}
+      allowClear={nullable}
+      showSearch
+    />
+  );
+};
+CsvColumnSelect.displayName = 'CsvColumnSelect';
 
 export const OpenDialogButton = ({
   form,

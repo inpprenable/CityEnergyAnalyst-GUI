@@ -1,4 +1,11 @@
-import { useRef, useEffect, useState, useMemo, useCallback } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { DeckGL } from '@deck.gl/react';
 import {
@@ -21,14 +28,25 @@ import './Map.css';
 import { Map } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { COORDINATE_SYSTEM, HexagonLayer, ColumnLayer } from 'deck.gl';
+import { useMapStore, COLOR_MODES } from 'features/map/stores/mapStore';
 import {
-  useCameraOptionsCalculated,
-  useMapStore,
-  COLOR_MODES,
-} from 'features/map/stores/mapStore';
-import { useSelectedMapCategoryInfo } from 'features/project/components/Cards/MapLayersCard/store';
+  MapColumnContext,
+  useScopedCameraOptions,
+  useScopedColorMode,
+  useScopedExtruded,
+  useScopedFilters,
+  useScopedMapLabels,
+  useScopedMapLayers,
+  useScopedRange,
+  useScopedResetCameraOptions,
+  useScopedSelectedCategoryInfo,
+  useScopedSetCameraOptions,
+  useScopedSetExtruded,
+  useScopedSetViewState,
+  useScopedViewState,
+  useScopedVisibility,
+} from 'features/canvas/components/mapInstance';
 import { useCameraFitBounds } from 'features/map/hooks';
-import { useShallow } from 'zustand/react/shallow';
 
 import {
   DEMAND,
@@ -57,6 +75,10 @@ import {
 import useBuildingSelectionStore from 'stores/buildingSelectionStore';
 import { AttributionControl } from 'maplibre-gl';
 import MapTooltip from './MapTooltip';
+import {
+  voidDeckHeight,
+  enclosedFloorsAg,
+} from 'features/map/utils/voidDeck';
 
 const useMapAttribution = (mapRef) => {
   // Effect to handle map attribution
@@ -78,7 +100,7 @@ const useMapAttribution = (mapRef) => {
 };
 
 const useMapStyle = () => {
-  const showMapStyleLabels = useMapStore((state) => state.mapLabels);
+  const showMapStyleLabels = useScopedMapLabels();
 
   return showMapStyleLabels ? positron : no_label;
 };
@@ -121,12 +143,12 @@ const normalizeLineWidth = (value, min, max, minWidth = 1, maxWidth = 10) => {
 };
 
 const useMapLayers = (onHover = () => {}) => {
-  const mapLayers = useMapStore((state) => state.mapLayers);
-  const selectedMapCategory = useSelectedMapCategoryInfo();
+  const mapLayers = useScopedMapLayers();
+  const selectedMapCategory = useScopedSelectedCategoryInfo();
   const categoryLayers = selectedMapCategory?.layers;
 
-  const range = useMapStore((state) => state.range);
-  const filters = useMapStore((state) => state.filters);
+  const range = useScopedRange();
+  const filters = useScopedFilters();
   const radius = filters?.radius ?? 10;
   const scale = filters?.scale ?? 1;
 
@@ -508,7 +530,22 @@ const useMapLayers = (onHover = () => {}) => {
   return layers();
 };
 
-const DeckGLMap = ({ data, colors }) => {
+/**
+ * DeckGL map.
+ *
+ * `interactive` (default: true) — set to false to mount the map in a
+ * read-only context (e.g. the canvas comparison view). When false,
+ * building clicks no longer mutate `inputEditorStore`/
+ * `buildingSelectionStore`, and tooltip info-panels still work
+ * (hover is non-destructive). Everything else — camera controls,
+ * map style, colour modes — still responds normally.
+ */
+const DeckGLMap = ({
+  data,
+  colors,
+  interactive = true,
+  showBasemap = true,
+}) => {
   const mapRef = useRef();
   const firstPitch = useRef(false);
 
@@ -525,24 +562,80 @@ const DeckGLMap = ({ data, colors }) => {
     (state) => state.selectedBuildings,
   );
 
-  const viewState = useMapStore(useShallow((state) => state.viewState));
-  const setViewState = useMapStore((state) => state.setViewState);
+  const baseViewState = useScopedViewState();
+  const setBaseViewState = useScopedSetViewState();
+  // When a `MapColumnContext` is in scope (compare-mode columns
+  // each provide their own), override the singleton's lat/lng with
+  // the column's local centre so cross-geography compares can show
+  // both cities at once. Pan deltas route to `column.setCenter`
+  // instead of the singleton — zoom / bearing / pitch still flow
+  // through `setBaseViewState` so the angle stays in sync across
+  // columns.
+  const column = useContext(MapColumnContext);
+  const viewState = useMemo(() => {
+    if (!column?.center) return baseViewState;
+    return {
+      ...baseViewState,
+      latitude: column.center.latitude,
+      longitude: column.center.longitude,
+    };
+  }, [baseViewState, column?.center]);
+  // Mirror the live `column` and `viewState` values onto refs so
+  // `setViewState` can read them without listing them in its deps.
+  // Listing `viewState` made `setViewState` recreate on every
+  // animation frame, which recreated `_onViewStateChange`, which
+  // re-bound DeckGL's view-state handler, which re-fired
+  // onViewStateChange — a max-update-depth loop on lock-toggle
+  // when FlyToInterpolator was animating the title map's camera.
+  const columnRef = useRef(column);
+  const viewStateRef = useRef(viewState);
+  useEffect(() => {
+    columnRef.current = column;
+    viewStateRef.current = viewState;
+  });
+  const setViewState = useCallback(
+    (next) => {
+      const resolved =
+        typeof next === 'function' ? next(viewStateRef.current) : next;
+      const col = columnRef.current;
+      if (col?.setCenter) {
+        col.setCenter({
+          latitude: resolved.latitude,
+          longitude: resolved.longitude,
+        });
+      }
+      setBaseViewState(resolved);
+    },
+    [setBaseViewState],
+  );
 
-  const extruded = useMapStore((state) => state.extruded);
-  const setExtruded = useMapStore((state) => state.setExtruded);
+  const extruded = useScopedExtruded();
+  const setExtruded = useScopedSetExtruded();
 
-  const setCameraOptions = useMapStore((state) => state.setCameraOptions);
-  const resetCameraOptions = useMapStore((state) => state.resetCameraOptions);
-  const cameraOptionsCalulated = useCameraOptionsCalculated();
+  const setCameraOptions = useScopedSetCameraOptions();
+  const resetCameraOptions = useScopedResetCameraOptions();
+  // Inlined `useCameraOptionsCalculated` so the boolean tracks the
+  // scoped store rather than the singleton.
+  const cameraOptionsCalulated = useScopedCameraOptions() !== null;
 
-  const visibility = useMapStore((state) => state.visibility);
+  const visibility = useScopedVisibility();
 
   // Construction standard coloring
-  const colorMode = useMapStore((state) => state.colorMode);
-  const constructionColorMap = useMapStore(
+  const colorMode = useScopedColorMode();
+  // Compare-mode columns publish their own zone-derived colour maps
+  // through `MapColumnContext`. Outside any provider (main viewport,
+  // launch view) we fall through to the singleton — last-writer-wins
+  // is fine when only one map is on screen.
+  const singletonConstructionColorMap = useMapStore(
     (state) => state.constructionColorMap,
   );
-  const useTypeColorMap = useMapStore((state) => state.useTypeColorMap);
+  const singletonUseTypeColorMap = useMapStore(
+    (state) => state.useTypeColorMap,
+  );
+  const constructionColorMap =
+    column?.constructionColorMap ?? singletonConstructionColorMap;
+  const useTypeColorMap = column?.useTypeColorMap ?? singletonUseTypeColorMap;
+  const stateZoneOverride = useMapStore((state) => state.stateZoneOverride);
 
   const mapStyle = useMapStyle();
   useMapAttribution(mapRef);
@@ -584,41 +677,51 @@ const DeckGLMap = ({ data, colors }) => {
   );
 
   const dataLayers = useMemo(() => {
-    const onClick = ({ object, layer }, event) => {
-      const name = object.properties[INDEX_COLUMN];
+    // When `interactive` is false, building clicks are a no-op —
+    // they shouldn't mutate the input-editor selection or building-
+    // selection stores (both global singletons that would bleed from
+    // a Canvas Builder column into the main viewport).
+    const onClick = !interactive
+      ? undefined
+      : ({ object, layer }, event) => {
+          const name = object.properties[INDEX_COLUMN];
 
-      // When building selection mode is active, route clicks to the store
-      // Only zone buildings can be selected, not surroundings
-      if (useBuildingSelectionStore.getState().active) {
-        if (layer.id === 'zone') {
-          useBuildingSelectionStore.getState().toggleBuilding(name);
-        }
-        return;
-      }
-
-      if (layer.id !== selectedLayer) {
-        setSelected([name]);
-        setSelectedLayer(layer.id);
-      } else {
-        let index = -1;
-        let newSelected = [...selected];
-        if (
-          (event.srcEvent.ctrlKey && event.leftButton) ||
-          (event.srcEvent.metaKey && event.leftButton)
-        ) {
-          index = newSelected.findIndex((x) => x === name);
-          if (index !== -1) {
-            newSelected.splice(index, 1);
-            setSelected(newSelected);
-          } else {
-            newSelected.push(name);
-            setSelected(newSelected);
+          // When building selection mode is active, route clicks to the store
+          // Only zone buildings can be selected, not surroundings
+          if (useBuildingSelectionStore.getState().active) {
+            if (layer.id === 'zone') {
+              useBuildingSelectionStore.getState().toggleBuilding(name);
+            }
+            return;
           }
-        } else {
-          setSelected([name]);
-        }
-      }
-    };
+
+          if (layer.id !== selectedLayer) {
+            setSelected([name]);
+            setSelectedLayer(layer.id);
+          } else {
+            let index = -1;
+            let newSelected = [...selected];
+            if (
+              (event.srcEvent.ctrlKey && event.leftButton) ||
+              (event.srcEvent.metaKey && event.leftButton)
+            ) {
+              index = newSelected.findIndex((x) => x === name);
+              if (index !== -1) {
+                newSelected.splice(index, 1);
+                setSelected(newSelected);
+              } else {
+                newSelected.push(name);
+                setSelected(newSelected);
+              }
+            } else {
+              if (selected.length === 1 && selected[0] === name) {
+                setSelected([]);
+              } else {
+                setSelected([name]);
+              }
+            }
+          }
+        };
 
     let _zoneLayers = [];
     let _surroundingLayers = [];
@@ -626,11 +729,13 @@ const DeckGLMap = ({ data, colors }) => {
     let _treeLayers = [];
     let _textLayers = [];
 
-    if (data?.zone) {
+    const zoneData = stateZoneOverride ?? data?.zone;
+    if (zoneData) {
       _zoneLayers.push(
         new PolygonLayer({
           id: 'zone',
-          data: data.zone?.features,
+          data: zoneData?.features,
+          dataComparator: () => false,
           opacity: 0.8,
           wireframe: true,
           filled: true,
@@ -645,6 +750,7 @@ const DeckGLMap = ({ data, colors }) => {
           getElevation: (f) => (extruded ? calcPolygonElevation(f) : 0),
           getFillColor: (f) => buildingColor(f, 'zone'),
           updateTriggers: {
+            getPolygon: [stateZoneOverride],
             getFillColor: [
               selected,
               colorMode,
@@ -652,6 +758,7 @@ const DeckGLMap = ({ data, colors }) => {
               useTypeColorMap,
               buildingSelectionActive,
               buildingSelectionBuildings,
+              stateZoneOverride,
             ],
           },
 
@@ -666,7 +773,7 @@ const DeckGLMap = ({ data, colors }) => {
 
       // Add floor lines when extruded
       if (extruded) {
-        const floorLinesData = generateFloorLines(data.zone.features);
+        const floorLinesData = generateFloorLines(zoneData.features);
         _zoneLayers.push(
           new GeoJsonLayer({
             id: 'zone-floor-lines',
@@ -683,7 +790,7 @@ const DeckGLMap = ({ data, colors }) => {
       _textLayers.push(
         new TextLayer({
           id: 'zone-labels',
-          data: data.zone?.features,
+          data: zoneData?.features,
           visible: visibility.zone_labels ?? true,
           pickable: false,
           getPosition: (f) => {
@@ -691,7 +798,7 @@ const DeckGLMap = ({ data, colors }) => {
             const height = extruded
               ? Number(f.properties?.height_ag ?? 0)
               : // Lift label above void deck if exists when not extruded
-                Number(f.properties?.void_deck ?? 0) * VOID_DECK_FLOOR_HEIGHT;
+                voidDeckHeight(f.properties);
             return [...centroid.geometry.coordinates, height + 3];
           },
           sizeUnits: 'meters',
@@ -790,6 +897,7 @@ const DeckGLMap = ({ data, colors }) => {
       textLayers: _textLayers,
     };
   }, [
+    interactive,
     visibility,
     data,
     selectedLayer,
@@ -800,6 +908,7 @@ const DeckGLMap = ({ data, colors }) => {
     buildingSelectionBuildings,
     setSelected,
     updateTooltip,
+    stateZoneOverride,
   ]);
 
   const mapLayers = useMapLayers(updateTooltip);
@@ -855,12 +964,18 @@ const DeckGLMap = ({ data, colors }) => {
         onDragStart={onDragStart}
         onContextMenu={onContextMenu}
       >
-        <Map
-          ref={mapRef}
-          mapStyle={mapStyle}
-          minZoom={1}
-          attributionControl={false} // Disable default attribution control
-        />
+        {/* Omitting maplibre halves the tile's WebGL context count
+            (deck.gl + maplibre → deck.gl only). Canvas Builder's
+            FeatureCardMap uses this to stay under the browser's
+            per-tab WebGL ceiling in compare mode. */}
+        {showBasemap && (
+          <Map
+            ref={mapRef}
+            mapStyle={mapStyle}
+            minZoom={1}
+            attributionControl={false}
+          />
+        )}
       </DeckGL>
       <MapTooltip info={tooltipInfo} />
     </div>
@@ -912,7 +1027,6 @@ const buildingColorFunction =
     return colors.disconnected;
   };
 
-const VOID_DECK_FLOOR_HEIGHT = 3;
 const FLOOR_HEIGHT = 3; // Standard floor height in meters
 
 const calcPolygonWithZ = (feature) => {
@@ -921,9 +1035,9 @@ const calcPolygonWithZ = (feature) => {
 
   if (name === null) return coords;
 
-  const voidDeckFloors = Number(feature?.properties?.void_deck ?? 0);
+  const voidHeight = voidDeckHeight(feature?.properties);
   return coords.map((coord) =>
-    coord.map((c) => [c[0], c[1], voidDeckFloors * VOID_DECK_FLOOR_HEIGHT]),
+    coord.map((c) => [c[0], c[1], voidHeight]),
   );
 };
 
@@ -933,10 +1047,8 @@ const calcPolygonElevation = (feature) => {
 
   if (name === null) return height_ag;
 
-  const voidDeckFloors = Number(feature?.properties?.void_deck ?? 0);
-
   // Prevent negative elevation, which causes buildings to appear higher than height_ag
-  return Math.max(height_ag - voidDeckFloors * VOID_DECK_FLOOR_HEIGHT, 0);
+  return Math.max(height_ag - voidDeckHeight(feature?.properties), 0);
 };
 
 // Generate floor lines for a building polygon
@@ -947,15 +1059,15 @@ const generateFloorLines = (features) => {
     const coords = feature?.geometry?.coordinates?.[0]; // Get outer ring
     if (!coords || coords.length < 3) return;
 
-    const voidDeckFloors = Number(feature?.properties?.void_deck ?? 0);
-    const baseHeight = voidDeckFloors * VOID_DECK_FLOOR_HEIGHT;
+    const baseHeight = voidDeckHeight(feature?.properties);
     const buildingHeight = calcPolygonElevation(feature);
 
-    // Use floors_ag from properties if available, otherwise calculate from height
-    // floors_ag includes void deck floors, so we need to subtract them
+    // Use floors_ag from properties if available, otherwise calculate from height.
+    // `enclosedFloorsAg` excludes the void deck under either column form -- `floors_ag`
+    // includes the void storeys alongside `void_deck`, but not alongside `height_vd`.
     const floorsAg = feature?.properties?.floors_ag;
     const numFloors = floorsAg
-      ? Math.max(Number(floorsAg) - voidDeckFloors, 0)
+      ? Math.max(Math.round(enclosedFloorsAg(feature?.properties)), 0)
       : Math.floor(buildingHeight / FLOOR_HEIGHT);
 
     if (numFloors <= 0) return;

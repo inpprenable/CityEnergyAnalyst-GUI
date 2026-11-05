@@ -12,13 +12,11 @@ import {
   ModalNewDashboard,
   ModalPlotFiles,
 } from './Modals';
-import {
-  ModalContext,
-  ModalManager,
-} from 'features/dashboard/hooks/modal-manager';
+import { ModalManager } from 'features/dashboard/hooks/modal-manager';
+import { ModalContext } from 'features/dashboard/context/modal-context';
 import { RowLayout, GridLayout } from './Layouts';
 import './Dashboard.css';
-import { withErrorBoundary } from 'utils/ErrorBoundary';
+import { withErrorBoundary } from 'utils/withErrorBoundary';
 
 const { Option } = Select;
 const modals = {
@@ -176,7 +174,7 @@ const useDashboardData = () => {
 
   const fetchDashboards = async () => {
     try {
-      const resp = await apiClient.get(`/api/dashboards/`);
+      const resp = await apiClient.get(`/dashboards/`);
       setDashboards(resp.data);
     } catch (error) {
       console.error(error);
@@ -184,7 +182,7 @@ const useDashboardData = () => {
   };
   const fetchCategories = async () => {
     try {
-      const resp = await apiClient.get(`/api/dashboards/plot-categories`);
+      const resp = await apiClient.get(`/dashboards/plot-categories`);
       setCategories(resp.data);
     } catch (error) {
       console.error(error);
@@ -198,7 +196,7 @@ const useDashboardData = () => {
   return { dashboards, fetchDashboards, categories };
 };
 
-export const usePlotDependencies = () => {
+const usePlotDependencies = () => {
   const [isMounted, setIsMounted] = useState(false);
   const PlotDependencies = [
     ['script', 'https://cdn.plot.ly/plotly-latest.min.js'],
@@ -265,4 +263,6 @@ export const usePlotDependencies = () => {
   return isMounted;
 };
 
-export default withErrorBoundary(Dashboard);
+const DashboardWithErrorBoundary = withErrorBoundary(Dashboard);
+
+export default DashboardWithErrorBoundary;

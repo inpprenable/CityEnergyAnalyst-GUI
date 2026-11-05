@@ -1,9 +1,13 @@
 import { Slider } from 'antd';
-import { useMapStore } from 'features/map/stores/mapStore';
-import { useSelectedMapCategoryInfo } from 'features/project/components/Cards/MapLayersCard/store';
+import {
+  useScopedMapLayerParameters,
+  useScopedProjectScenario,
+  useScopedSetMapLayerParameters,
+  useScopedSelectedCategoryInfo,
+} from 'features/canvas/components/mapInstance';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useProjectStore } from 'features/project/stores/projectStore';
-import { apiClient } from 'lib/api/axios';
+import { getScenarioClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 import useDependsOn from './useDependsOn';
 
 const getRange = async (
@@ -13,14 +17,12 @@ const getRange = async (
   project,
   scenarioName,
   parameters,
+  childScenario = null,
 ) => {
-  const resp = await apiClient.post(
-    `/api/map_layers/${layerCategory}/${layerName}/${parameterName}/range`,
-    {
-      project,
-      scenario_name: scenarioName,
-      parameters,
-    },
+  const resp = await getScenarioClient().post(
+    `/map_layers/${layerCategory}/${layerName}/${parameterName}/range`,
+    { parameters },
+    { headers: scenarioHeaders({ project, scenarioName, childScenario }) },
   );
   return resp.data;
 };
@@ -65,13 +67,10 @@ const SliderSelector = ({
   range: staticRange,
   dependsOn,
 }) => {
-  const project = useProjectStore((state) => state.project);
-  const scenarioName = useProjectStore((state) => state.scenario);
-  const mapLayerParameters = useMapStore((state) => state.mapLayerParameters);
-  const categoryInfo = useSelectedMapCategoryInfo();
-  const setMapLayerParameters = useMapStore(
-    (state) => state.setMapLayerParameters,
-  );
+  const { project, scenarioName, childScenario } = useScopedProjectScenario();
+  const mapLayerParameters = useScopedMapLayerParameters();
+  const categoryInfo = useScopedSelectedCategoryInfo();
+  const setMapLayerParameters = useScopedSetMapLayerParameters();
 
   const [sliderValue, setSliderValue] = useState(value ?? defaultValue);
   const [dynamicRange, setDynamicRange] = useState();
@@ -135,6 +134,7 @@ const SliderSelector = ({
           project,
           scenarioName,
           mapLayerParametersRef.current ?? {},
+          childScenario,
         );
 
         if (checkIsValidRange(rangeData)) {
@@ -179,6 +179,7 @@ const SliderSelector = ({
     }
   }, [
     categoryInfo?.name,
+    childScenario,
     layerName,
     parameterName,
     project,

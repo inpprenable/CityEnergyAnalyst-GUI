@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy } from 'react';
 import { Route, Routes, Navigate } from 'react-router';
 
 import routes from 'constants/routes.json';
@@ -6,18 +6,22 @@ import useNavigationStore from 'stores/navigationStore';
 import StatusBar from 'features/status-bar/components/StatusBar';
 
 import './HomePage.css';
-import ErrorBoundary from 'antd/es/alert/ErrorBoundary';
-import { Button, ConfigProvider } from 'antd';
+import ErrorBoundary from 'utils/ReportingErrorBoundary';
+import { Button, ConfigProvider, Tooltip } from 'antd';
+import {
+  ERROR_RED,
+  ERROR_RED_LIGHTEST,
+  ICON_BLACK,
+  publishPaletteCssVariables,
+} from 'constants/theme';
 import { LeftOutlined } from '@ant-design/icons';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useInitProjectStore } from 'features/project/stores/projectStore';
 
 import Loading from 'components/Loading';
-import { useIsValidUser, useUserQuery } from 'stores/useUserQuery';
-import { useFetchServerLimits } from 'stores/serverStore';
-import { isElectron } from 'utils/electron';
-import { useWaitForServer } from 'stores/useServerVersionQuery';
+import ServerCheckGate from 'app/ServerCheckGate';
+import UserCheckGate from 'app/UserCheckGate';
 
 // Route-level code splitting for better performance
 const Project = lazy(() => import('app/Project'));
@@ -26,21 +30,19 @@ const UploadDownload = lazy(() => import('app/UploadDownload'));
 // const Dashboard = lazy(() => import('components/Dashboard/Dashboard'));
 const DatabaseEditor = lazy(() => import('app/DatabaseEditor'));
 const OnboardingPage = lazy(() => import('components/OnboardingPage'));
+const Canvas = lazy(() => import('features/canvas/components/CanvasPage'));
+
+import { useKpiCacheInvalidator } from 'features/canvas/hooks/useFetchKpis';
 
 const HomePageContent = () => {
-  const { data: userInfo, isLoading } = useUserQuery();
-  const isValidUser = useIsValidUser();
-  const fetchServerLimits = useFetchServerLimits();
-
-  useEffect(() => {
-    if (isElectron() || !isValidUser) return;
-    fetchServerLimits();
-  }, [userInfo]);
+  // Invalidates the React Query KPI cache whenever a CEA tool
+  // finishes (the dashboard emits `cea-worker-success`). Mounted
+  // once here so the subscriber lifecycle matches the QueryClient's;
+  // any open canvas / KpiRibbon refetches automatically without a
+  // manual reload.
+  useKpiCacheInvalidator();
 
   useInitProjectStore();
-
-  // Load user info before rendering
-  if (isLoading) return <Loading />;
 
   return (
     <ErrorBoundary>
@@ -97,6 +99,27 @@ const HomePageContent = () => {
           }
         />
         <Route
+          path={routes.CANVAS}
+          element={
+            <Suspense fallback={<Loading />}>
+              {/* No outer padding here — CanvasPage owns its own
+                    12px padding, matching the main viewport overlay
+                    (`Project.css:15`). Adding a second layer of padding
+                    via this wrapper made cards sit way inside the
+                    window edge. */}
+              <div
+                style={{
+                  height: '100%',
+                  overflow: 'auto',
+                  backgroundColor: '#D4DADC',
+                }}
+              >
+                <Canvas />
+              </div>
+            </Suspense>
+          }
+        />
+        <Route
           path={routes.PROJECT}
           element={
             <Suspense fallback={<Loading />}>
@@ -133,12 +156,29 @@ const Cardwrapper = ({ children, style }) => {
         ...style,
       }}
     >
-      <Button
-        style={{ marginRight: 'auto', position: 'sticky', top: 0, zIndex: 1 }}
-        onClick={() => push(routes.PROJECT)}
-      >
-        <LeftOutlined /> Return
-      </Button>
+      {/* Matches the Canvas Builder's back button (`NavigatorCard.jsx`): the shared
+          `cea-card-icon-button-container` chrome on a solid white background, icon only with
+          the label in a tooltip. The sticky positioning moves to the container, which is now
+          the element in the flow. */}
+      <Tooltip title="Return to project" placement="bottom">
+        <div
+          className="cea-card-icon-button-container"
+          style={{
+            background: '#fff',
+            marginRight: 'auto',
+            position: 'sticky',
+            top: 0,
+            zIndex: 1,
+          }}
+        >
+          <Button
+            type="text"
+            icon={<LeftOutlined />}
+            onClick={() => push(routes.PROJECT)}
+            aria-label="Return to project"
+          />
+        </div>
+      </Tooltip>
       <div style={{ flexGrow: 1 }}>{children}</div>
     </div>
   );
@@ -162,45 +202,55 @@ if (import.meta.env.DEV) {
   window.__TANSTACK_QUERY_CLIENT__ = queryClient;
 }
 
-const HomePageInner = () => {
-  const serverStatus = useWaitForServer();
-  const shouldWaitForServer =
-    // Backend readiness for Electron is handled in the main process, so we can skip this check in Electron
-    !isElectron() &&
-    navigator.onLine !== false &&
-    (serverStatus.isLoading || serverStatus.isPending);
-
-  if (shouldWaitForServer) return <Loading />;
-
-  return (
-    <div id="homepage-container">
-      <div id="homepage-content-container">
-        <HomePageContent />
-      </div>
-      <div id="homepage-status-bar-container">
-        <StatusBar />
-      </div>
-    </div>
-  );
+/**
+ * The antd theme, from the CEA palette in `cea/visualisation/format/plot_colours.py`, so that
+ * warnings and errors in the GUI match the colours used in the plots.
+ *
+ * Set as tokens rather than on each component: anything added later inherits it, and nobody
+ * has to remember a hex.
+ */
+const CEA_THEME = {
+  token: {
+    colorPrimary: '#1470AF',
+    colorInfo: '#1470AF',
+    colorWarningBg: ERROR_RED_LIGHTEST,
+    colorWarningBorder: ERROR_RED,
+    // Drives the filled circle behind the `!` on every warning icon.
+    colorWarning: ICON_BLACK,
+    colorErrorBg: ERROR_RED_LIGHTEST,
+    colorErrorBorder: ERROR_RED,
+  },
+  components: {
+    Tooltip: {
+      fontSize: 12,
+    },
+  },
 };
+
+// `message.*`, `notification.*` and `Modal.confirm` render outside the React tree, so they do
+// not see the ConfigProvider above and would keep antd's default yellow and red. This is the
+// only way to reach them without rewriting all ~50 call sites to the `App.useApp()` hook.
+ConfigProvider.config({ theme: CEA_THEME });
+
+// The same palette, for stylesheets that cannot read a theme token.
+publishPaletteCssVariables();
 
 const HomePage = () => {
   return (
-    <ConfigProvider
-      theme={{
-        token: {
-          colorPrimary: '#1470AF',
-          colorInfo: '#1470AF',
-        },
-        components: {
-          Tooltip: {
-            fontSize: 12,
-          },
-        },
-      }}
-    >
+    <ConfigProvider theme={CEA_THEME}>
       <QueryClientProvider client={queryClient}>
-        <HomePageInner />
+        <ServerCheckGate>
+          <UserCheckGate>
+            <div id="homepage-container">
+              <div id="homepage-content-container">
+                <HomePageContent />
+              </div>
+              <div id="homepage-status-bar-container">
+                <StatusBar />
+              </div>
+            </div>
+          </UserCheckGate>
+        </ServerCheckGate>
       </QueryClientProvider>
     </ConfigProvider>
   );

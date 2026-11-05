@@ -1,3 +1,12 @@
+// Discriminates a ToolProperties response (returned by GET /tools/{tool}, POST
+// .../save-config, and POST .../default) from the legacy plain-string save-config
+// response an older backend may still send. `parameters` is always present as an
+// array on ToolProperties and is never an array on the legacy body, so callers can
+// safely `setQueryData` the response when this is true and fall back to a refetch
+// otherwise -- see useSaveToolParams.js / useSetDefaultToolParams.js.
+export const isToolProperties = (data) =>
+  !!data && typeof data === 'object' && Array.isArray(data.parameters);
+
 // Helper to find categories containing fields with errors
 export const getCategoriesWithErrors = (errorFields, categoricalParameters) => {
   if (!errorFields || !categoricalParameters) return [];
@@ -29,11 +38,6 @@ export const getFormValues = async (
   try {
     const values = await form.validateFields();
 
-    // Add scenario information to the form
-    const index = parameters.findIndex((x) => x.type === 'ScenarioParameter');
-    let scenario = {};
-    if (index >= 0) scenario = { scenario: parameters[index].value };
-
     // Convert undefined/null values to empty strings for nullable parameters
     // This ensures backend receives "" instead of undefined/null
     const cleanedValues = Object.fromEntries(
@@ -43,10 +47,9 @@ export const getFormValues = async (
       ]),
     );
 
-    out = {
-      ...scenario,
-      ...cleanedValues,
-    };
+    // No `scenario` key required here: the backend injects it automatically
+    // based on the current scenario context.
+    out = cleanedValues;
 
     return out;
   } catch (err) {

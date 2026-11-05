@@ -1,29 +1,27 @@
 import { useQuery } from '@tanstack/react-query';
-import { apiClient } from 'lib/api/axios';
+import { getScenarioClient } from 'lib/api/axios';
 import { API_ENDPOINTS } from 'lib/api/endpoints';
 import { useProjectStore } from 'features/project/stores/projectStore';
+import {
+  activeScenarioHeaders,
+  childScenarioToken,
+} from 'lib/api/scenarioContext';
 
 export function useInputs() {
-  const projectName = useProjectStore((state) => state.name);
+  const project = useProjectStore((state) => state.project);
   const scenarioName = useProjectStore((state) => state.scenario);
+  const childScenario = useProjectStore((state) => state.childScenario);
+  const childToken = childScenarioToken(childScenario);
 
   return useQuery({
-    queryKey: ['inputs', projectName, scenarioName],
+    queryKey: ['inputs', project, scenarioName, childToken],
     queryFn: async () => {
-      // Return empty object if projectName or scenarioName is not defined
-      if (!projectName || !scenarioName) return {};
-
-      try {
-        const { data } = await apiClient.get(
-          `${API_ENDPOINTS.INPUTS}/all-inputs`,
-        );
-        return data;
-      } catch (error) {
-        throw new Error(
-          error?.response?.data?.detail ??
-            'Unknown error: Unable to fetch inputs.',
-        );
-      }
+      if (!project || !scenarioName) return {};
+      const { data } = await getScenarioClient().get(
+        `${API_ENDPOINTS.INPUTS}/all-inputs`,
+        { headers: activeScenarioHeaders() },
+      );
+      return data;
     },
     initialData: {},
     refetchOnMount: false,

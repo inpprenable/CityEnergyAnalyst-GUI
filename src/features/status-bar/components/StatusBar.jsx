@@ -1,10 +1,11 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 import useJobsStore from 'features/jobs/stores/jobsStore';
+import { useProjectStore } from 'features/project/stores/projectStore';
 import './StatusBar.css';
 import './StatusBarNotification.css';
 
-import socket, { waitForConnection } from 'lib/socket';
+import { getSocket, waitForConnection } from 'lib/socket';
 import { Button, Dropdown, notification } from 'antd';
 import {
   useSetActiveMapCategory,
@@ -12,16 +13,20 @@ import {
 } from 'features/project/components/Cards/MapLayersCard/store';
 import { useMapStore } from 'features/map/stores/mapStore';
 import { useQueryClient } from '@tanstack/react-query';
-import { PLOTS_PRIMARY_COLOR } from 'constants/theme';
+import { CEA_PURPLE } from 'constants/theme';
 import { useServerVersionQuery } from 'stores/useServerVersionQuery';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { helpMenuItems, helpMenuUrls } from 'features/status-bar/constants';
-import { HelpMenuItemsLabel } from 'features/status-bar/components/help-menu-items';
-import { PLOT_SCRIPTS, VIEW_MAP_RESULTS } from 'features/plots/constants';
+import {
+  PLOT_SCRIPTS,
+  VIEW_MAP_RESULTS,
+  VIEW_TOOL_RESULTS,
+  buildPlotToolPrefillFromJob,
+} from 'features/plots/constants';
 import { useSelectPlotTool } from 'features/project/stores/tool-card';
 import JobInfoModal from 'features/jobs/components/Jobs/JobInfoModal';
 import DownloadManager from 'features/upload-download/components/DownloadManager';
-import { isElectron } from 'utils/electron';
+import { isElectron, openExternal } from 'utils/electron';
 import { useIsValidUser } from 'stores/useUserQuery';
 
 const StatusBar = () => {
@@ -35,9 +40,7 @@ const StatusBar = () => {
       <div id="cea-status-bar-right">
         <JobStatusBar />
         {isValidUser && !isElectron() && <DownloadManager />}
-        <div className="cea-status-bar-button primary">
-          <DropdownMenu />
-        </div>
+        <DropdownMenu />
       </div>
     </div>
   );
@@ -88,6 +91,19 @@ const parseStringArray = (raw) => {
   }
 };
 
+const JobStatusMessage = ({ jobId, message }) => (
+  <>
+    job [
+    <span className="cea-status-bar-job-id" title={jobId}>
+      {jobId.slice(0, 8)}
+    </span>
+    ]
+    {message ? (
+      <span className="cea-status-bar-job-message"> - {message}</span>
+    ) : null}
+  </>
+);
+
 const DismissCountdown = ({ duration, onComplete }) => {
   const [timeLeft, setTimeLeft] = useState(duration);
 
@@ -113,7 +129,7 @@ const DismissCountdown = ({ duration, onComplete }) => {
 };
 
 const JobStatusBar = () => {
-  const [output, setMessage] = useState('');
+  const [output, setMessage] = useState(null);
   const { updateJob, dismissJob } = useJobsStore();
   const setActiveMapCategory = useSetActiveMapCategory();
   const setMapLayerParameters = useMapStore(
@@ -128,6 +144,7 @@ const JobStatusBar = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedJob, setSelectedJob] = useState(null);
 
+  const socket = getSocket();
   const handlersRef = useRef(null);
   const depsRef = useRef({});
 
@@ -184,13 +201,26 @@ const JobStatusBar = () => {
         },
         onWorkerSuccess: (job) => {
           depsRef.current.updateJob(job);
-          depsRef.current.setMessage(`jobID: ${job.id} - completed ✅`);
+          depsRef.current.setMessage(
+            <JobStatusMessage jobId={job.id} message="completed ✅" />,
+          );
 
-          // When network-layout creates or modifies a network, any cached
-          // metadata that lists existing networks goes stale: the tool forms'
-          // network-name / existing-network dropdowns, the thermal-network map
+          // Any completed job can write under outputs/ and change what a
+          // dynamic choice list resolves to — what-if-name (final-energy),
+          // existing-pathway-names, network layouts, component lists. Tool
+          // params are cached with a 5 minute staleTime (useToolParams.js),
+          // so without this a card that was already open keeps offering the
+          // pre-run choices while a card opened for the first time shows the
+          // new ones. Invalidating unconditionally is cheaper than keeping a
+          // script-to-parameter map in sync: React Query only refetches
+          // queries that are currently mounted.
+          depsRef.current.queryClient.invalidateQueries({
+            queryKey: ['toolParams'],
+          });
+
+          // network-layout additionally changes the thermal-network map
           // layer's network selector (fetched directly in Choice.jsx, not via
-          // React Query — bumpChoicesRevision forces those to refetch), and
+          // React Query — bumpChoicesRevision forces those to refetch) and
           // the input-editor map data.
           //
           // Note: for thermal-network / thermal-network-multiple-phase we do
@@ -199,9 +229,6 @@ const JobStatusBar = () => {
           // "View Results" notification button, so a running simulation can't
           // swap the map out from under them while they're looking at it.
           if (job.script === 'network-layout') {
-            depsRef.current.queryClient.invalidateQueries({
-              queryKey: ['toolParams'],
-            });
             depsRef.current.queryClient.invalidateQueries({
               queryKey: MAP_LAYER_CATEGORIES_QUERY_KEY,
             });
@@ -212,9 +239,10 @@ const JobStatusBar = () => {
           }
 
           const isPlotJob = PLOT_SCRIPTS.includes(job.script) && job?.output;
+          const hasToolResult = !!VIEW_TOOL_RESULTS[job.script];
 
           const key = job.id;
-          const duration = isPlotJob ? 0 : 5;
+          const duration = isPlotJob || hasToolResult ? 0 : 5;
 
           notification.success({
             key,
@@ -235,6 +263,22 @@ const JobStatusBar = () => {
                 >
                   View Logs
                 </Button>
+
+                {VIEW_TOOL_RESULTS[job.script] && (
+                  <Button
+                    type="primary"
+                    size="small"
+                    onClick={() => {
+                      notification.destroy(key);
+                      depsRef.current.selectPlotTool(
+                        VIEW_TOOL_RESULTS[job.script],
+                        { prefill: buildPlotToolPrefillFromJob(job) },
+                      );
+                    }}
+                  >
+                    View Results
+                  </Button>
+                )}
 
                 {job.script in VIEW_MAP_RESULTS && (
                   <Button
@@ -287,7 +331,7 @@ const JobStatusBar = () => {
                           job?.parameters?.['what-if-name'],
                         );
                         const seed = names ? { 'what-if-name': names } : null;
-                        depsRef.current.selectPlotTool(plot, seed);
+                        depsRef.current.selectPlotTool(plot, { seed });
                       }
                     }}
                   >
@@ -299,7 +343,7 @@ const JobStatusBar = () => {
                   <Button
                     type="primary"
                     size="small"
-                    style={{ background: PLOTS_PRIMARY_COLOR }}
+                    style={{ background: CEA_PURPLE }}
                     onClick={() => {
                       notification.destroy(key);
                       const plothtml = job.output;
@@ -340,11 +384,15 @@ const JobStatusBar = () => {
         },
         onWorkerCanceled: (job) => {
           depsRef.current.dismissJob(job);
-          depsRef.current.setMessage(`jobID: ${job.id} - canceled ✖️`);
+          depsRef.current.setMessage(
+            <JobStatusMessage jobId={job.id} message="canceled ✖️" />,
+          );
         },
         onWorkerError: (job) => {
           depsRef.current.updateJob(job);
-          depsRef.current.setMessage(`jobID: ${job.id} - error ❗`);
+          depsRef.current.setMessage(
+            <JobStatusMessage jobId={job.id} message="error ❗" />,
+          );
 
           const key = job.id;
           notification.error({
@@ -369,28 +417,68 @@ const JobStatusBar = () => {
             ),
           });
         },
+        // Emitted when the server terminates a running job (e.g. server shutdown). Without
+        // this the job stays "running" in the UI until the next reload.
+        onWorkerKilled: (job) => {
+          depsRef.current.updateJob(job);
+          depsRef.current.setMessage(
+            <JobStatusMessage jobId={job.id} message="killed ✖️" />,
+          );
+        },
         onWorkerMessage: (data) => {
           // Validate data and message before processing
           if (!data || typeof data.message !== 'string' || !data.message) {
             return;
           }
 
-          const lines = data.message
-            .split(/\r?\n/)
-            .map((x) => x.trim())
-            .filter((x) => x.length > 0);
+          // The backend worker coalesces multiple print() calls into a single
+          // socket message, so progress markers can arrive mixed with regular
+          // log lines. Scan every line for the marker instead of checking the
+          // message prefix.
+          const rawLines = data.message.split(/\r?\n/);
+          const nonProgressLines = [];
+          for (const rawLine of rawLines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            if (trimmed.startsWith('{"__cea_progress__"')) {
+              try {
+                const progress = JSON.parse(trimmed);
+                const store = useProjectStore.getState();
+                if (progress.__cea_progress__ === 'pathway-state-started') {
+                  store.setSimulationYearStarted(
+                    progress.pathway_name,
+                    progress.year,
+                  );
+                } else if (
+                  progress.__cea_progress__ === 'pathway-state-simulated'
+                ) {
+                  store.setSimulationYearCompleted(
+                    progress.pathway_name,
+                    progress.year,
+                  );
+                }
+              } catch {
+                /* not valid JSON, fall through as regular log line */
+                nonProgressLines.push(trimmed);
+              }
+              continue;
+            }
+            nonProgressLines.push(trimmed);
+          }
 
-          // Ensure lines array is not empty before accessing
-          if (lines.length === 0) {
+          if (nonProgressLines.length === 0) {
             return;
           }
 
-          const last_line = lines[lines.length - 1];
+          const last_line = nonProgressLines[nonProgressLines.length - 1];
 
           // Only call setMessage if both jobid and last_line exist
           if (data.jobid && last_line) {
             depsRef.current.setMessage(
-              `jobID: ${data.jobid} - ${last_line.slice(0, 80)}`,
+              <JobStatusMessage
+                jobId={data.jobid}
+                message={last_line.slice(0, 80)}
+              />,
             );
           }
         },
@@ -406,6 +494,7 @@ const JobStatusBar = () => {
       socket.off('cea-worker-success', H.onWorkerSuccess);
       socket.off('cea-worker-canceled', H.onWorkerCanceled);
       socket.off('cea-worker-error', H.onWorkerError);
+      socket.off('cea-worker-killed', H.onWorkerKilled);
       socket.off('cea-worker-message', H.onWorkerMessage);
     };
 
@@ -419,6 +508,7 @@ const JobStatusBar = () => {
       socket.on('cea-worker-success', H.onWorkerSuccess);
       socket.on('cea-worker-canceled', H.onWorkerCanceled);
       socket.on('cea-worker-error', H.onWorkerError);
+      socket.on('cea-worker-killed', H.onWorkerKilled);
       socket.on('cea-worker-message', H.onWorkerMessage);
     };
 
@@ -440,13 +530,13 @@ const JobStatusBar = () => {
       socket.off('connect', handleConnect);
       removeSocketListeners();
     };
-  }, []);
+  }, [socket]);
 
-  if (output.length < 1 && !selectedJob) return null;
+  if (!output && !selectedJob) return null;
 
   return (
     <>
-      {output.length > 0 && (
+      {output && (
         <div className="cea-status-bar-button">
           <span>{output}</span>
         </div>
@@ -463,30 +553,26 @@ const JobStatusBar = () => {
 };
 
 const DropdownMenu = () => {
-  const menuItems = useMemo(
-    () =>
-      helpMenuItems.map((item) => {
-        const { label, key } = item;
-        const url = helpMenuUrls[key];
-
-        return {
-          ...item,
-          label: <HelpMenuItemsLabel url={url} name={label} />,
-        };
-      }),
-    [],
-  );
+  const handleMenuClick = ({ key }) => {
+    const url = helpMenuUrls[key];
+    if (!url) return;
+    if (isElectron()) openExternal(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   return (
     <Dropdown
       menu={{
-        items: menuItems,
+        items: helpMenuItems,
+        onClick: handleMenuClick,
       }}
       trigger={['click']}
       placement="topLeft"
       arrow
     >
-      <QuestionCircleOutlined />
+      <div className="cea-status-bar-button primary">
+        <QuestionCircleOutlined />
+      </div>
     </Dropdown>
   );
 };

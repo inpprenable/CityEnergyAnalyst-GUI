@@ -5,7 +5,9 @@ import { Dropdown, Tooltip } from 'antd';
 import { LayersIcon } from 'assets/icons';
 import {
   generateConstructionColorMap,
+  generateConstructionGfaTotals,
   generateUseTypeColorMap,
+  generateUseTypeGfaTotals,
 } from 'features/map/utils/constructionColors';
 
 const NetworkRadioInput = ({ value, label, selected, onSelect }) => {
@@ -245,8 +247,20 @@ const LayerToggleRadioControlled = ({ label, checked, onChange }) => {
   );
 };
 
-const LayerToggle = () => {
-  const { data: inputData } = useInputs();
+/**
+ * Layer toggle dropdown.
+ *
+ * `scenario` (optional) — when provided, forwards to `useInputs` so
+ * the toggle lists whatever geometries that scenario has. Main
+ * viewport passes nothing and reads the active scenario as before.
+ * Visibility state still lives on the shared `useMapStore` singleton
+ * — toggling here does leak across siblings + main viewport. That
+ * matches the Path-C tradeoff already accepted for
+ * `MapLayerPropertiesCard` in Canvas Builder.
+ */
+const LayerToggle = ({ scenario }) => {
+  const inputsOpts = scenario ? { scenario } : undefined;
+  const { data: inputData } = useInputs(inputsOpts);
   const { geojsons: data } = inputData;
 
   const dataLoaded = useRef(false);
@@ -261,6 +275,17 @@ const LayerToggle = () => {
     (state) => state.setConstructionColorMap,
   );
   const setUseTypeColorMap = useMapStore((state) => state.setUseTypeColorMap);
+  const setConstructionGfaTotals = useMapStore(
+    (state) => state.setConstructionGfaTotals,
+  );
+  const setUseTypeGfaTotals = useMapStore((state) => state.setUseTypeGfaTotals);
+  // Pathway-state override: when the user activates a state year on
+  // the OverviewCard's timeline, the map's geometry switches to the
+  // state's zone. The colour maps + GFA totals must follow so the
+  // legend reflects the *state's* archetypes / floor counts (which
+  // can diverge from the parent — e.g. retrofitting an archetype
+  // upgrade flips a building's `const_type`).
+  const stateZoneOverride = useMapStore((state) => state.stateZoneOverride);
   const isConstructionColorEnabled =
     colorMode === COLOR_MODES.CONSTRUCTION_STANDARD;
   const isUseTypeColorEnabled = colorMode === COLOR_MODES.USE_TYPE;
@@ -282,30 +307,40 @@ const LayerToggle = () => {
     }
   }, [data]);
 
-  // Initialize construction color map when zone data changes
-  // Only auto-enable on true first load; respect user's toggle choice on refetch
+  // Initialize construction color map when zone data changes.
+  // Source preference: pathway-state override first (active state
+  // year on the OverviewCard timeline), parent zone otherwise.
+  // Recomputes whenever either input changes so the legend always
+  // reflects the geometry currently rendered on the map.
   useEffect(() => {
-    if (data?.zone?.features) {
-      const colorMap = generateConstructionColorMap(data.zone.features);
-      setConstructionColorMap(colorMap);
-      const useTypeMap = generateUseTypeColorMap(data.zone.features);
-      setUseTypeColorMap(useTypeMap);
-      // Only enable on first load — not on refetch after user toggled off
+    const features =
+      stateZoneOverride?.features ?? data?.zone?.features ?? null;
+    if (features) {
+      setConstructionColorMap(generateConstructionColorMap(features));
+      setUseTypeColorMap(generateUseTypeColorMap(features));
+      setConstructionGfaTotals(generateConstructionGfaTotals(features));
+      setUseTypeGfaTotals(generateUseTypeGfaTotals(features));
+      // Only auto-enable colouring on true first load — not on
+      // refetch after user toggled off.
       if (!constructionColorInitialized.current) {
         setColorMode(COLOR_MODES.CONSTRUCTION_STANDARD);
         constructionColorInitialized.current = true;
       }
     } else {
-      // Reset construction coloring state when zone data becomes unavailable
       setColorMode(COLOR_MODES.DEFAULT);
       setConstructionColorMap({});
       setUseTypeColorMap({});
+      setConstructionGfaTotals({});
+      setUseTypeGfaTotals({});
       constructionColorInitialized.current = false;
     }
   }, [
     data?.zone?.features,
+    stateZoneOverride,
     setConstructionColorMap,
     setUseTypeColorMap,
+    setConstructionGfaTotals,
+    setUseTypeGfaTotals,
     setColorMode,
   ]);
 

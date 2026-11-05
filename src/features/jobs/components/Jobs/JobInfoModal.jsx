@@ -1,13 +1,22 @@
-import { Alert, Modal } from 'antd';
+import { Alert, Button, Modal } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 
-import socket, { waitForConnection } from 'lib/socket';
+import { getSocket, waitForConnection } from 'lib/socket';
 import { apiClient } from 'lib/api/axios';
+import {
+  VIEW_TOOL_RESULTS,
+  buildPlotToolPrefillFromJob,
+} from 'features/plots/constants';
+import { useToolCardStore } from 'features/project/stores/tool-card';
+import { JobActions, JobStartedAgo } from './JobInfoCard';
 
 const JobOutputModal = ({ job, visible, setVisible }) => {
   const [message, setMessage] = useState('');
+  const [stderr, setStderr] = useState(job?.stderr ?? '');
+  const socket = getSocket();
   const containerRef = useRef();
   const shouldScrollRef = useRef(true); // Control auto-scrolling behavior
+  const selectPlotTool = useToolCardStore((state) => state.selectPlotTool);
 
   // Scroll to bottom if shouldScroll is true
   const scrollToBottom = () => {
@@ -59,6 +68,20 @@ const JobOutputModal = ({ job, visible, setVisible }) => {
 
     getJobOutput();
 
+    // The job list/SocketIO events never include stderr (the dashboard only returns log
+    // text from GET /server/jobs/{id}, to avoid pulling large log text into paginated/event
+    // payloads) -- fetch it here, covering jobs that errored before this session started.
+    const getJobStderr = async () => {
+      try {
+        const resp = await apiClient.get(`/server/jobs/${job.id}`);
+        setStderr(resp?.data?.stderr ?? '');
+      } catch (error) {
+        console.error(error);
+      }
+    };
+
+    getJobStderr();
+
     // Message handler for this specific job
     const message_appender = (data) => {
       if (data.jobid == job.id) {
@@ -83,11 +106,11 @@ const JobOutputModal = ({ job, visible, setVisible }) => {
         console.log('Removed socket listener for job', job.id);
       }
     };
-  }, [visible, job.id]);
+  }, [visible, job.id, socket]);
 
   return (
     <Modal
-      title={`Job Info - ${job.script_label} [${job.scenario_name}]`}
+      title="Job Info"
       open={visible}
       width={800}
       footer={false}
@@ -95,66 +118,69 @@ const JobOutputModal = ({ job, visible, setVisible }) => {
       destroyOnHidden
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
+            <div>
+              <b>{job?.script_label ?? job?.script}</b>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: 4,
+
+                  color: 'gray',
+                  fontSize: 12,
+                }}
+              >
+                <span className="cea-job-info-id" title={job?.id}>
+                  {job?.id?.slice(0, 8)}
+                </span>
+                <span>-</span>
+                <JobStartedAgo startTime={job?.start_time} short={false} />
+              </div>
+
+              <JobActions
+                id={job.id}
+                job={job}
+                showDelete
+                onDeleted={() => setVisible(false)}
+              />
+            </div>
+          </div>
+
+          <div>
+            Scenario:{' '}
+            <span style={{ color: 'gray' }}>{job?.scenario_name}</span>
+          </div>
+        </div>
+
         {job.state === 1 && <Alert title="Job running..." type="info" />}
         {job.state === 2 && <Alert title="Job completed" type="success" />}
         {job?.error && <Alert title={job.error} type="error" />}
 
-        <details>
-          <summary>More Info</summary>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-
-              marginBlock: 12,
-              fontFamily: 'monospace',
+        {job.state === 2 && VIEW_TOOL_RESULTS[job.script] && (
+          <Button
+            type="primary"
+            onClick={() => {
+              setVisible(false);
+              selectPlotTool(VIEW_TOOL_RESULTS[job.script], {
+                prefill: buildPlotToolPrefillFromJob(job),
+              });
             }}
           >
-            <div>
-              id:{' '}
-              <span
-                style={{
-                  background: 'ghostwhite',
-                  borderRadius: 8,
-                  padding: 4,
-                }}
-              >
-                {job.id}
-              </span>
-            </div>
-            <div>
-              created_time: {new Date(job.created_time).toLocaleString()}
-            </div>
-            <div>
-              start_time:{' '}
-              {job?.start_time
-                ? new Date(job.start_time).toLocaleString()
-                : '-'}
-            </div>
-            <div>
-              end_time:{' '}
-              {job?.end_time ? new Date(job.end_time).toLocaleString() : '-'}
-            </div>
-          </div>
-          {job?.stderr && (
-            <details>
-              <summary>Show full error log</summary>
-              <div
-                style={{
-                  maxHeight: 100,
-                  overflow: 'auto',
-                  fontSize: 9,
-                  border: '1px solid #ccc',
-                  borderRadius: 12,
-                  paddingInline: 18,
-                }}
-              >
-                <pre>{job.stderr}</pre>
-              </div>
-            </details>
-          )}
-        </details>
+            View Results
+          </Button>
+        )}
 
         <b>Output log:</b>
         <div
@@ -172,7 +198,6 @@ const JobOutputModal = ({ job, visible, setVisible }) => {
           {message ? (
             <pre
               style={{
-                fontSize: 12,
                 whiteSpace: 'pre-wrap',
               }}
             >
@@ -182,6 +207,28 @@ const JobOutputModal = ({ job, visible, setVisible }) => {
             <div>No output found.</div>
           )}
         </div>
+
+        {stderr && (
+          <details>
+            <summary>
+              <b>Show full error log</b>
+            </summary>
+            <div
+              style={{
+                maxHeight: 250,
+                overflow: 'auto',
+                fontSize: 12,
+                border: '1px solid #ccc',
+                borderRadius: 12,
+                paddingInline: 18,
+
+                marginTop: 8,
+              }}
+            >
+              <pre style={{ whiteSpace: 'pre-wrap' }}>{stderr}</pre>
+            </div>
+          </details>
+        )}
       </div>
     </Modal>
   );

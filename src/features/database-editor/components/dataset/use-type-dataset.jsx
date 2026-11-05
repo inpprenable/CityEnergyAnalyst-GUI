@@ -1,11 +1,10 @@
 import { Button, Modal, Form, Input, Select, Divider } from 'antd';
-import {
-  PlusOutlined,
-  DeleteOutlined,
-  ExclamationCircleOutlined,
-} from '@ant-design/icons';
+import { ExclamationCircleOutlined } from '@ant-design/icons';
+import { BinAnimationIcon, CreateNewIcon } from 'assets/icons';
+import { ERROR_RED } from 'constants/theme';
 import { TableDataset } from './table-dataset';
 import { ScheduleAreaChart } from 'features/database-editor/components/ScheduleAreaChart';
+import { ScheduleBlockStrip } from 'features/database-editor/components/ScheduleBlockStrip';
 import { useEffect, useState, useCallback } from 'react';
 import { MissingDataPrompt } from './missing-data-prompt';
 import useDatabaseEditorStore, {
@@ -13,6 +12,8 @@ import useDatabaseEditorStore, {
   useUpdateDatabaseData,
 } from 'features/database-editor/stores/databaseEditorStore';
 import { DeleteModalContent } from '../delete-modal-content';
+import { useDemoMode } from 'stores/demoStore';
+import { HiddenInDemo } from 'components/HiddenInDemo';
 
 export const UseTypeDataset = ({ dataKey, dataset }) => {
   // Consist of two keys: use_types and schedules.
@@ -135,8 +136,6 @@ const UseTypePropertiesSchedulesDataset = ({
 };
 
 const useDeleteUseType = (types, selected, onSelected) => {
-  const data = useDatabaseEditorStore((state) => state.data);
-
   return useCallback(() => {
     if (types.length <= 1) {
       Modal.warning({
@@ -157,6 +156,8 @@ const useDeleteUseType = (types, selected, onSelected) => {
       okType: 'danger',
       cancelText: 'Cancel',
       onOk: () => {
+        const currentState = useDatabaseEditorStore.getState();
+        const data = currentState.data;
         const newData = structuredClone(data);
 
         // Remove from use_types
@@ -177,7 +178,6 @@ const useDeleteUseType = (types, selected, onSelected) => {
         }
 
         // Update the store with new data and add change entry
-        const currentState = useDatabaseEditorStore.getState();
         useDatabaseEditorStore.setState({
           data: newData,
           changes: [
@@ -208,13 +208,12 @@ const useDeleteUseType = (types, selected, onSelected) => {
         }
       },
     });
-  }, [types, selected, onSelected, data]);
+  }, [types, selected, onSelected]);
 };
 
 const UseTypeButtons = ({ types, selected, onSelected, existingTypes }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [form] = Form.useForm();
-  const data = useDatabaseEditorStore((state) => state.data);
   const handleDeleteUseType = useDeleteUseType(types, selected, onSelected);
 
   const handleAddUseType = () => {
@@ -235,6 +234,9 @@ const UseTypeButtons = ({ types, selected, onSelected, existingTypes }) => {
       ]);
       return;
     }
+
+    const currentState = useDatabaseEditorStore.getState();
+    const data = currentState.data;
 
     // Copy data from the selected use type
     const sourceUseTypeData =
@@ -283,7 +285,6 @@ const UseTypeButtons = ({ types, selected, onSelected, existingTypes }) => {
       newScheduleLibrary;
 
     // Update the store with new data and add change entry
-    const currentState = useDatabaseEditorStore.getState();
     useDatabaseEditorStore.setState({
       data: newData,
       changes: [
@@ -323,22 +324,24 @@ const UseTypeButtons = ({ types, selected, onSelected, existingTypes }) => {
             {useType.toUpperCase()}
           </Button>
         ))}
-        <Button
-          type="dashed"
-          icon={<PlusOutlined />}
-          onClick={() => setIsModalOpen(true)}
-        >
-          Add
-        </Button>
-        <Divider size="small" />
-        <Button
-          danger
-          icon={<DeleteOutlined />}
-          onClick={handleDeleteUseType}
-          disabled={types.length <= 1}
-        >
-          Delete
-        </Button>
+        <HiddenInDemo>
+          <Button
+            type="dashed"
+            icon={<CreateNewIcon />}
+            onClick={() => setIsModalOpen(true)}
+          >
+            Add
+          </Button>
+          <Divider size="small" />
+          <Button
+            danger
+            icon={<BinAnimationIcon style={{ color: ERROR_RED }} />}
+            onClick={handleDeleteUseType}
+            disabled={types.length <= 1}
+          >
+            Delete
+          </Button>
+        </HiddenInDemo>
       </div>
 
       <Modal
@@ -463,6 +466,7 @@ const UseTypeSchedules = ({ dataKey, useType, data }) => {
 
   const [selectedSchedule, setSelectedSchedule] = useState(null);
   const updateDatabaseData = useUpdateDatabaseData();
+  const demoMode = useDemoMode();
 
   if (data == null) return <MissingDataPrompt dataKey={dataKey} />;
 
@@ -471,6 +475,11 @@ const UseTypeSchedules = ({ dataKey, useType, data }) => {
 
   // Create handler to update schedule data when chart points are dragged
   const handleScheduleChange = (dayType, updatedData) => {
+    // Demo scenarios are read-only - `readOnly` passed to ScheduleAreaChart/BlockStrip below
+    // already stops the drag/click from starting, so this is a backstop rather than the only
+    // guard: it must never persist a change even if one somehow reaches here.
+    if (demoMode) return;
+
     if (!selectedSchedule || !data) {
       console.error('handleScheduleChange: missing selectedSchedule or data');
       return;
@@ -531,7 +540,25 @@ const UseTypeSchedules = ({ dataKey, useType, data }) => {
 
       {selectedScheduleData != null &&
       ['heating', 'cooling'].includes(selectedSchedule) ? (
-        <div>TODO</div>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          {Object.keys(selectedScheduleData).map((dayType) => (
+            <ScheduleBlockStrip
+              key={dayType}
+              data={selectedScheduleData[dayType]}
+              title={dayType}
+              onDataChange={(updatedData) =>
+                handleScheduleChange(dayType, updatedData)
+              }
+              readOnly={demoMode}
+            />
+          ))}
+        </div>
       ) : (
         <div>
           {Object.keys(selectedScheduleData).map((dayType) => {
@@ -543,6 +570,7 @@ const UseTypeSchedules = ({ dataKey, useType, data }) => {
                 onDataChange={(updatedData) =>
                   handleScheduleChange(dayType, updatedData)
                 }
+                readOnly={demoMode}
               />
             );
           })}

@@ -1,9 +1,12 @@
 import Tool from 'features/tools/components/Tools/Tool';
 import { Button, ConfigProvider, Divider, Form } from 'antd';
-import { PLOTS_PRIMARY_COLOR } from 'constants/theme';
-import { useCallback, useEffect } from 'react';
+import { CEA_PURPLE } from 'constants/theme';
+import { useCallback, useEffect, useRef } from 'react';
 import { useMapStore, useSelectedMapLayer } from 'features/map/stores/mapStore';
-import { useSelectedPlotToolSeed } from 'features/project/stores/tool-card';
+import {
+  useSelectedPlotToolSeed,
+  useToolCardStore,
+} from 'features/project/stores/tool-card';
 import {
   DEMAND,
   EMISSIONS_EMBODIED,
@@ -48,6 +51,82 @@ const PLOT_SOLAR_SURFACES = new Set([
 // `_PVT_PANEL_TYPE_SEP` in the backend layer class.
 const PVT_PANEL_TYPE_SEP = ' + ';
 
+// The `context` a plot script runs with: which feature it plots and the period /
+// panel types currently shown on the map. Derived from the script and the map
+// state only -- never from the form -- so it can be rebuilt at any moment.
+export const buildPlotContext = ({
+  script,
+  panelTech,
+  panelType,
+  period,
+  timeline,
+}) => {
+  const solar_panel_types = {};
+
+  // Get feature from script name after 'plot-'
+  let feature = script?.split('plot-')?.[1];
+
+  // Special case for solar plots
+  if (script == 'plot-solar') {
+    if (panelTech === 'PV') {
+      feature = 'pv';
+      if (panelType) solar_panel_types.pv = panelType;
+    } else if (panelTech === 'SC') {
+      feature = 'sc';
+      if (panelType) solar_panel_types.sc = panelType;
+    } else if (panelTech === 'PVT') {
+      // PVT encodes the PV + SC pair as a compound "<PV> + <SC>"
+      // dropdown value (see SolarPotentialsLayer._PVT_PANEL_TYPE_SEP).
+      // Split it so the plot form receives the two halves separately.
+      feature = 'pvt';
+      if (
+        typeof panelType === 'string' &&
+        panelType.includes(PVT_PANEL_TYPE_SEP)
+      ) {
+        const [pvCode, scCode] = panelType
+          .split(PVT_PANEL_TYPE_SEP)
+          .map((s) => s.trim());
+        if (pvCode) solar_panel_types.pv = pvCode;
+        if (scCode) solar_panel_types.sc = scCode;
+      }
+    }
+  }
+
+  let period_start = ((period?.[0] ?? 1) - 1) * 24;
+  let period_end = (period?.[1] ?? 365) * 24;
+  if (
+    [
+      'plot-lifecycle-emissions',
+      'plot-emission-timeline',
+      'plot-pathway-emission-timeline',
+    ].includes(script)
+  ) {
+    period_start = timeline?.[0] ?? 0;
+    period_end = timeline?.[1] ?? 0;
+  }
+
+  return { feature, period_start, period_end, solar_panel_types };
+};
+
+// Panel types each solar feature needs before the backend can find its results.
+const SOLAR_PANEL_TYPES_REQUIRED = {
+  pv: ['pv'],
+  sc: ['sc'],
+  pvt: ['pv', 'sc'],
+};
+
+// Why a plot context can't be plotted yet, or null when it can. Only plot-solar
+// has a context the user must complete: its technology and panel type come from
+// the Renewable Energy Potentials map layer, which may not be the active layer.
+export const plotContextProblem = (script, context) => {
+  if (script !== 'plot-solar') return null;
+  const required = SOLAR_PANEL_TYPES_REQUIRED[context.feature];
+  if (!required || required.some((key) => !context.solar_panel_types?.[key])) {
+    return 'Select a solar technology and panel type in the Renewable Energy Potentials map layer before plotting.';
+  }
+  return null;
+};
+
 const PlotButton = ({ plotKey, onSelected }) => {
   const script = VIEW_PLOT_RESULTS[plotKey];
   if (!script) return null;
@@ -63,12 +142,23 @@ const PlotButton = ({ plotKey, onSelected }) => {
   );
 };
 
-const PlotChoices = ({ onSelected }) => {
+// A key only renders a PlotButton when VIEW_PLOT_RESULTS maps it to an actual
+// script -- some keys (e.g. BUILDING_ARCHITECTURE) are KPI-only for now, and
+// some (e.g. THERMAL_NETWORK) are explicitly `null` pending a plot family.
+// Groups/subgroups make up of only such keys would otherwise render a header
+// with nothing underneath, so they're filtered out here instead.
+const hasVisiblePlot = (keys) => keys?.some((key) => VIEW_PLOT_RESULTS[key]);
+
+const groupHasVisiblePlots = (group) =>
+  hasVisiblePlot(group.keys) ||
+  (group.subgroups?.some((sub) => hasVisiblePlot(sub.keys)) ?? false);
+
+export const PlotChoices = ({ onSelected }) => {
   return (
     <div className="cea-tool-choices">
-      <h2>Select a Plot Tool</h2>
+      <div className="cea-tool-card-title">Plots</div>
       <div className="cea-tool-choices-group-list">
-        {PLOT_GROUPS.map((group) => (
+        {PLOT_GROUPS.filter(groupHasVisiblePlots).map((group) => (
           <div key={group.label}>
             <Divider orientation="left" orientationMargin={0}>
               <span className="cea-tool-choices-group-label">
@@ -78,22 +168,24 @@ const PlotChoices = ({ onSelected }) => {
             </Divider>
             <div className="cea-tool-choices-group-content">
               {group.subgroups ? (
-                group.subgroups.map((sub) => (
-                  <div key={sub.label} className="cea-tool-choices-subgroup">
-                    <small className="cea-tool-choices-subgroup-label">
-                      {sub.label}
-                    </small>
-                    <div className="cea-tool-choices-button-list">
-                      {sub.keys.map((key) => (
-                        <PlotButton
-                          key={key}
-                          plotKey={key}
-                          onSelected={onSelected}
-                        />
-                      ))}
+                group.subgroups
+                  .filter((sub) => hasVisiblePlot(sub.keys))
+                  .map((sub) => (
+                    <div key={sub.label} className="cea-tool-choices-subgroup">
+                      <small className="cea-tool-choices-subgroup-label">
+                        {sub.label}
+                      </small>
+                      <div className="cea-tool-choices-button-list">
+                        {sub.keys.map((key) => (
+                          <PlotButton
+                            key={key}
+                            plotKey={key}
+                            onSelected={onSelected}
+                          />
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  ))
               ) : (
                 <div className="cea-tool-choices-button-list">
                   {group.keys.map((key) => (
@@ -113,10 +205,25 @@ const PlotChoices = ({ onSelected }) => {
   );
 };
 
-export const PlotTool = ({ script, onToolSelected, onPlotToolSelected }) => {
+export const PlotTool = ({
+  script,
+  onToolSelected,
+  onPlotToolSelected,
+  onRunOverride,
+  // Passed straight through to Tool so callers can grey out specific
+  // form fields without PlotTool needing to know their names. Canvas Builder
+  // uses this to lock `what-if-name` since that field is driven from
+  // the canvas bottom card, not the plot form.
+  extraReadonlyFields,
+  scenarioOverride = null,
+}) => {
   const [form] = Form.useForm();
   const mapLayerParameters = useMapStore((state) => state.mapLayerParameters);
   const selectedMapLayer = useSelectedMapLayer();
+  const plotToolPrefill = useToolCardStore((state) => state.plotToolPrefill);
+  const clearPlotToolPrefill = useToolCardStore(
+    (state) => state.clearPlotToolPrefill,
+  );
 
   // FIXME: Hardcoded for now.
   const period = mapLayerParameters?.period;
@@ -156,53 +263,14 @@ export const PlotTool = ({ script, onToolSelected, onPlotToolSelected }) => {
       // a "select all" default). The two `useEffect`s below also call
       // `setContext()` with no argument; in those branches we just skip
       // the parameter-aware seeding paths.
-      const solar_panel_types = {};
-
-      let feature;
-      // Get feature from script name after 'plot-'
-      feature = script?.split('plot-')?.[1];
-
-      // Special case for solar plots
-      if (script == 'plot-solar') {
-        if (panelTech === 'PV') {
-          feature = 'pv';
-          solar_panel_types.pv = panelType;
-        } else if (panelTech === 'SC') {
-          feature = 'sc';
-          solar_panel_types.sc = panelType;
-        } else if (panelTech === 'PVT') {
-          // PVT encodes the PV + SC pair as a compound "<PV> + <SC>"
-          // dropdown value (see SolarPotentialsLayer._PVT_PANEL_TYPE_SEP).
-          // Split it so the plot form receives the two halves separately.
-          feature = 'pvt';
-          if (
-            typeof panelType === 'string' &&
-            panelType.includes(PVT_PANEL_TYPE_SEP)
-          ) {
-            const [pvCode, scCode] = panelType
-              .split(PVT_PANEL_TYPE_SEP)
-              .map((s) => s.trim());
-            if (pvCode) solar_panel_types.pv = pvCode;
-            if (scCode) solar_panel_types.sc = scCode;
-          }
-        }
-      }
-
-      let period_start = ((period?.[0] ?? 1) - 1) * 24;
-      let period_end = (period?.[1] ?? 365) * 24;
-      if (
-        [
-          'plot-lifecycle-emissions',
-          'plot-emission-timeline',
-          'plot-pathway-emission-timeline',
-        ].includes(script)
-      ) {
-        period_start = timeline?.[0] ?? 0;
-        period_end = timeline?.[1] ?? 0;
-      }
-
       const nextValues = {
-        context: { feature, period_start, period_end, solar_panel_types },
+        context: buildPlotContext({
+          script,
+          panelTech,
+          panelType,
+          period,
+          timeline,
+        }),
       };
 
       // Seed plot-lifecycle-emissions' y-category-to-plot from the map layer
@@ -347,6 +415,62 @@ export const PlotTool = ({ script, onToolSelected, onPlotToolSelected }) => {
     ],
   );
 
+  // The context sent with the job is rebuilt here, at submit, rather than read
+  // back from the form. The form field is only a display of it, kept in step by
+  // the effects below, and a hidden field that effects keep in step is exactly
+  // what goes stale (form resets, values restored from saved settings): jobs
+  // were being submitted with another plot's feature.
+  const getSubmitOverrides = useCallback(() => {
+    const context = buildPlotContext({
+      script,
+      panelTech,
+      panelType,
+      period,
+      timeline,
+    });
+    const problem = plotContextProblem(script, context);
+    if (problem) {
+      // The map can't say which technology to plot, but a caller may have
+      // prefilled a complete context for this script (Canvas Builder
+      // reopening a saved solar card): that one is still good.
+      const prefilled = form.getFieldValue('context');
+      if (prefilled && !plotContextProblem(script, prefilled)) {
+        return { context: prefilled };
+      }
+      throw new Error(problem);
+    }
+    return { context };
+  }, [form, script, panelTech, panelType, period, timeline]);
+
+  // One-shot prefill from the caller that opened this plot tool (e.g.
+  // "View Results" on a just-completed pathway-simulations job seeds the
+  // pathway name). Must be applied AFTER `useFormReset` has reset the
+  // form to backend defaults, which is why we piggyback on the same
+  // `onParametersLoaded` callback that re-runs `setContext`. A ref guards
+  // against repeat application when unrelated deps change setContext.
+  const appliedPrefillRef = useRef(null);
+  useEffect(() => {
+    // Reset the applied marker whenever the plot script changes so a new
+    // tool session can consume a new prefill.
+    appliedPrefillRef.current = null;
+  }, [script]);
+
+  const handleParametersLoaded = useCallback(
+    (_params, { recheck } = {}) => {
+      setContext();
+      if (plotToolPrefill && appliedPrefillRef.current !== plotToolPrefill) {
+        form.setFieldsValue(plotToolPrefill);
+        appliedPrefillRef.current = plotToolPrefill;
+        clearPlotToolPrefill();
+        // Re-run the tool validation cycle so the stale error from the
+        // pre-seeding pass is cleared and the prefilled values are
+        // re-validated against the now-loaded choices.
+        recheck?.();
+      }
+    },
+    [setContext, plotToolPrefill, clearPlotToolPrefill, form],
+  );
+
   // Ensure context is not empty
   useEffect(() => {
     if (Object.keys(contextValue ?? {}).length === 0) setContext();
@@ -370,7 +494,7 @@ export const PlotTool = ({ script, onToolSelected, onPlotToolSelected }) => {
     <ConfigProvider
       theme={{
         token: {
-          colorPrimary: PLOTS_PRIMARY_COLOR,
+          colorPrimary: CEA_PURPLE,
         },
       }}
     >
@@ -379,10 +503,17 @@ export const PlotTool = ({ script, onToolSelected, onPlotToolSelected }) => {
         script={script}
         onToolSelected={onToolSelected}
         form={form}
-        // Re-seed map-layer-backed form fields AFTER the Tool has loaded
-        // its parameters and reset the form to the backend defaults,
-        // otherwise `setContext`'s values get wiped by `useFormReset`.
-        onParametersLoaded={setContext}
+        // Re-seed map-layer-backed form fields AND apply any one-shot
+        // prefill AFTER the Tool has loaded its parameters and reset the
+        // form to the backend defaults, otherwise these values get wiped
+        // by `useFormReset`.
+        onParametersLoaded={handleParametersLoaded}
+        // Forwarded to ToolFormButtons so Canvas Builder can intercept Run
+        // (commit plot config to a card) without creating a job.
+        onRunOverride={onRunOverride}
+        getSubmitOverrides={getSubmitOverrides}
+        extraReadonlyFields={extraReadonlyFields}
+        scenarioOverride={scenarioOverride}
       />
     </ConfigProvider>
   );

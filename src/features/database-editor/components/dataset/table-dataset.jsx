@@ -14,21 +14,38 @@ import useDatabaseEditorStore, {
   useDatabaseSchema,
   useGetDatabaseColumnChoices,
   useUpdateDatabaseData,
+  useRenameDatabaseRowIndex,
+  useMaterialsAvailable,
+  MATERIAL_LAYER_COLUMNS,
+  DERIVED_ENVELOPE_COLUMNS,
+  rowHasMaterialLayer,
 } from 'features/database-editor/stores/databaseEditorStore';
-import { getColumnPropsFromDataType } from 'utils/tabulator';
-import { TableColumnSchema } from './column-schema';
-import { Button, Divider, Modal, Form, Input, Select, Alert } from 'antd';
+import { arraysEqual } from 'utils';
 import {
-  DeleteOutlined,
-  EditOutlined,
-  ExclamationCircleOutlined,
-  PlusOutlined,
-} from '@ant-design/icons';
+  getColumnPropsFromDataType,
+  setDataPreservingScroll,
+} from 'utils/tabulator';
+import { TableColumnSchema } from './column-schema';
+import {
+  Button,
+  Divider,
+  Modal,
+  Form,
+  Input,
+  Select,
+  Alert,
+  message,
+} from 'antd';
+import { EditOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
+import { BinAnimationIcon, CreateNewIcon } from 'assets/icons';
+import { ERROR_RED } from 'constants/theme';
 import { DeleteModalContent } from 'features/database-editor/components/delete-modal-content';
 import { CreateComponentModal } from 'features/database-editor/components/create-component-modal';
 import { DuplicateRowButton } from 'features/database-editor/components/duplicate-row-button';
 import { DeleteRowButton } from 'features/database-editor/components/delete-row-button';
 import { AddRowButton } from 'features/database-editor/components/add-row-button';
+import { useDemoMode } from 'stores/demoStore';
+import { HiddenInDemo } from 'components/HiddenInDemo';
 
 export const TableGroupDataset = ({
   dataKey,
@@ -40,7 +57,6 @@ export const TableGroupDataset = ({
 }) => {
   const schema = useDatabaseSchema(dataKey);
   const schemaColumns = Object.keys(schema?.columns ?? {});
-  const storeData = useDatabaseEditorStore((state) => state.data);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const handleDelete = (key) => {
@@ -52,7 +68,8 @@ export const TableGroupDataset = ({
       okType: 'danger',
       cancelText: 'Cancel',
       onOk: () => {
-        const newData = structuredClone(storeData);
+        const currentState = useDatabaseEditorStore.getState();
+        const newData = structuredClone(currentState.data);
 
         // Navigate to the nested location and delete the key
         let current = newData;
@@ -69,7 +86,6 @@ export const TableGroupDataset = ({
         }
 
         // Update store with new data and add change entry
-        const currentState = useDatabaseEditorStore.getState();
         useDatabaseEditorStore.setState({
           data: newData,
           changes: [
@@ -116,31 +132,35 @@ export const TableGroupDataset = ({
             showColumnSchema={showColumnSchema}
             enableRowSelection={enableRowSelection}
           />
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'flex-end',
-              marginTop: 8,
-            }}
-          >
-            <Button
-              danger
-              icon={<DeleteOutlined />}
-              onClick={() => handleDelete(key)}
+          <HiddenInDemo>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                marginTop: 8,
+              }}
             >
-              Delete &quot;{key}&quot;
-            </Button>
-          </div>
+              <Button
+                danger
+                icon={<BinAnimationIcon style={{ color: ERROR_RED }} />}
+                onClick={() => handleDelete(key)}
+              >
+                Delete &quot;{key}&quot;
+              </Button>
+            </div>
+          </HiddenInDemo>
           <Divider size="small" />
         </div>
       ))}
-      <Button
-        type="dashed"
-        icon={<PlusOutlined />}
-        onClick={() => setIsModalOpen(true)}
-      >
-        Add New Component
-      </Button>
+      <HiddenInDemo>
+        <Button
+          type="dashed"
+          icon={<CreateNewIcon />}
+          onClick={() => setIsModalOpen(true)}
+        >
+          Add New Component
+        </Button>
+      </HiddenInDemo>
 
       <CreateComponentModal
         isOpen={isModalOpen}
@@ -169,6 +189,11 @@ export const TableDataset = ({
 }) => {
   const tabulatorRef = useRef();
   const [selectedCount, setSelectedCount] = useState(0);
+  const demoMode = useDemoMode();
+  // Row add/delete/duplicate are write actions the demo API doesn't
+  // support - suppress selection entirely rather than show buttons that
+  // would only fail.
+  const rowSelectionEnabled = enableRowSelection && !demoMode;
 
   const handleRowSelectionChanged = useCallback(
     (data, rows) => {
@@ -192,7 +217,7 @@ export const TableDataset = ({
         <MissingDataPrompt dataKey={dataKey} />
       ) : (
         <>
-          {enableRowSelection && (
+          {rowSelectionEnabled && (
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <div></div>
               <div style={{ display: 'flex', gap: 12 }}>
@@ -200,7 +225,6 @@ export const TableDataset = ({
                   data={data}
                   dataKey={dataKey}
                   index={indexColumn}
-                  schema={schema}
                   tabulatorRef={tabulatorRef}
                   selectedCount={selectedCount}
                 />
@@ -227,7 +251,7 @@ export const TableDataset = ({
             schema={schema}
           />
           <EntityDataTable
-            ref={enableRowSelection ? tabulatorRef : ref}
+            ref={rowSelectionEnabled ? tabulatorRef : ref}
             dataKey={dataKey}
             data={data}
             indexColumn={indexColumn}
@@ -236,7 +260,7 @@ export const TableDataset = ({
             freezeIndex={freezeIndex}
             schema={schema}
             showColumnSchema={showColumnSchema}
-            enableRowSelection={enableRowSelection}
+            enableRowSelection={rowSelectionEnabled}
             onRowSelectionChanged={handleRowSelectionChanged}
           />
         </>
@@ -328,14 +352,16 @@ const EntityDetails = ({
               </div>
             ))}
           </div>
-          <Button
-            size="small"
-            icon={<EditOutlined />}
-            onClick={handleEdit}
-            style={{ marginLeft: 8 }}
-          >
-            Edit
-          </Button>
+          <HiddenInDemo>
+            <Button
+              size="small"
+              icon={<EditOutlined />}
+              onClick={handleEdit}
+              style={{ marginLeft: 8 }}
+            >
+              Edit
+            </Button>
+          </HiddenInDemo>
         </div>
       </div>
 
@@ -409,6 +435,9 @@ const EntityDataTable = ({
 }) => {
   const divRef = useRef();
   const tabulatorRef = useRef();
+  const demoMode = useDemoMode();
+  // Marks the store update this table is about to cause, so the sync effect can skip it.
+  const editedHereRef = useRef(false);
 
   // Expose specific Tabulator methods to parent components
   useImperativeHandle(
@@ -416,7 +445,7 @@ const EntityDataTable = ({
     () => ({
       getSelectedRows: () => tabulatorRef.current?.getSelectedRows() || [],
       getSelectedData: () => tabulatorRef.current?.getSelectedData() || [],
-      setData: (data) => tabulatorRef.current?.setData(data),
+      setData: (data) => setDataPreservingScroll(tabulatorRef.current, data),
       selectRow: (row) => tabulatorRef.current?.selectRow(row),
       deselectRow: (row) => tabulatorRef.current?.deselectRow(row),
       getRows: () => tabulatorRef.current?.getRows() || [],
@@ -433,21 +462,37 @@ const EntityDataTable = ({
     return data?.[0] ?? null;
   }, [columnSchema, data]);
 
+  const materialsAvailable = useMaterialsAvailable();
+
+  const hiddenColumns = useMemo(() => {
+    if (materialsAvailable) return commonColumns;
+    // Without MATERIALS.csv the layer columns have nothing to reference, so they are noise —
+    // unless this table already holds layer values, which the user needs to see to fix.
+    const layersUsed = (data ?? []).some((row) =>
+      MATERIAL_LAYER_COLUMNS.some(
+        (c) => row?.[c] != null && row[c] !== '' && row[c] !== 0,
+      ),
+    );
+    if (layersUsed) return commonColumns;
+    return [...(commonColumns ?? []), ...MATERIAL_LAYER_COLUMNS];
+  }, [commonColumns, materialsAvailable, data]);
+
   const columns = useMemo(() => {
     const columnKeys = Object.keys(columnSchema ?? firstRowKeys ?? {});
 
     // Filter columns to either show only the index column or hide the common columns based on props
     const filtered = columnKeys.filter((c) =>
-      c === indexColumn ? showIndex : !(commonColumns || []).includes(c),
+      c === indexColumn ? showIndex : !(hiddenColumns || []).includes(c),
     );
     if (showIndex && filtered.includes(indexColumn)) {
       return [indexColumn, ...filtered.filter((c) => c !== indexColumn)];
     }
     return filtered;
-  }, [columnSchema, indexColumn, commonColumns, showIndex, firstRowKeys]);
+  }, [columnSchema, indexColumn, hiddenColumns, showIndex, firstRowKeys]);
 
   const getColumnChoices = useGetDatabaseColumnChoices();
   const updateDatabaseData = useUpdateDatabaseData();
+  const renameDatabaseRowIndex = useRenameDatabaseRowIndex();
 
   // Convert columns to tabulator format
   const tabulatorColumns = useMemo(() => {
@@ -462,6 +507,9 @@ const EntityDataTable = ({
           ? `${_colSchema.description}${_colSchema?.unit ? ` ${_colSchema.unit}` : ''}`
           : false,
         frozen: _frozenIndex,
+        // Demo scenarios are read-only. Tabulator 4.x has no table-wide
+        // editable option, so it must be set per-column here.
+        editable: !demoMode,
       };
 
       if (_frozenIndex) {
@@ -469,19 +517,76 @@ const EntityDataTable = ({
         colDef.hozAlign = 'left';
       }
 
-      // FIXME: Prevent edits for index column until we can implement better validation of foreign key references
+      // Same visual cue as a read-only cell in the Input Editor (`Table.jsx`'s
+      // `cea-input-readonly`) -- `editable: !demoMode` above already stops the edit, this
+      // just stops it from looking editable in the first place.
+      if (demoMode) {
+        colDef.cssClass = [colDef.cssClass, 'cea-input-readonly']
+          .filter(Boolean)
+          .join(' ');
+      }
+
+      // Saved keys stay read-only: other tables reference them and we have no foreign-key
+      // validation yet. A row added since the last save has no referents, so it can be named.
+      // Read `changes` at edit time rather than closing over it — Tabulator applies these
+      // definitions once at construction, so a captured value would never see a row added
+      // afterwards, nor the clearing of `changes` on save that must lock the row again.
       if (column == indexColumn) {
+        colDef.editor = 'input';
+        colDef.editable = demoMode
+          ? false
+          : (cell) => {
+              const rowIndex = cell.getRow().getIndex();
+              return useDatabaseEditorStore
+                .getState()
+                .changes.some(
+                  (change) =>
+                    (change.action === 'create' ||
+                      change.action === 'duplicate') &&
+                    change.index === rowIndex &&
+                    arraysEqual(change.dataKey, dataKey),
+                );
+            };
         return colDef;
+      }
+
+      // A row with material layers derives its U/GHG on save, so typing one here would be
+      // silently replaced. Lock the cell instead, and say why. Clearing the layers makes the
+      // row direct-property-based and the cell editable again.
+      if (DERIVED_ENVELOPE_COLUMNS.includes(column)) {
+        colDef.editable = demoMode
+          ? false
+          : (cell) => !rowHasMaterialLayer(cell.getRow().getData());
+        colDef.formatter = (cell) => {
+          // Style the cell element rather than returning markup: the value comes from the
+          // database, and both branches must run so that clearing a row's layers also clears
+          // the styling a previous render applied.
+          const derived = rowHasMaterialLayer(cell.getRow().getData());
+          const element = cell.getElement();
+          element.title = derived
+            ? 'Derived from the material layers of this row'
+            : '';
+          element.style.color = derived ? '#888' : '';
+          element.style.fontStyle = derived ? 'italic' : '';
+          return cell.getValue() ?? '';
+        };
       }
 
       // Handle columns with choices
       if (_colSchema?.choice != undefined) {
         const values = _colSchema?.choice?.values || [];
         const lookup = _colSchema.choice?.lookup;
-        const columnChoices = lookup
+        const nullable = _colSchema?.nullable ?? false;
+        let columnChoices = lookup
           ? getColumnChoices(lookup?.path, lookup?.column)
           : values;
-        const nullable = _colSchema?.nullable ?? false;
+        // A select editor can only offer what it lists, so a nullable column needs an explicit
+        // blank — otherwise the dropdown can set a value but never clear one.
+        if (nullable) {
+          columnChoices = Array.isArray(columnChoices)
+            ? ['', ...columnChoices]
+            : { '': '(none)', ...(columnChoices ?? {}) };
+        }
 
         return {
           ...colDef,
@@ -541,6 +646,7 @@ const EntityDataTable = ({
     showIndex,
     enableRowSelection,
     getColumnChoices,
+    demoMode,
   ]);
 
   useEffect(() => {
@@ -558,8 +664,31 @@ const EntityDataTable = ({
           const position = cell.getRow().getPosition();
           const oldValue = cell.getOldValue();
 
-          // Pass both index and position - let the store decide which to use
-          updateDatabaseData(
+          if (field === indexColumn) {
+            // The index is the row's identity, not one of its fields — renaming moves it.
+            const result = renameDatabaseRowIndex(
+              dataKey,
+              indexColumn,
+              oldValue,
+              value,
+            );
+            if (!result.ok) {
+              message.error(result.reason);
+              cell.restoreOldValue();
+            } else if (result.name !== value) {
+              message.info(`Saved as ${result.name}.`);
+              // No store change means no setData refresh, so the cell would keep the raw
+              // text the user typed and the row's index would no longer match the store.
+              if (result.name === oldValue) cell.restoreOldValue();
+            }
+            return;
+          }
+
+          // Pass both index and position - let the store decide which to use. Store the
+          // resulting nested table reference (not a boolean) -- the sync effect below compares
+          // it against its `data` prop, so a no-op update (which returns the same reference the
+          // effect already reflects) doesn't wrongly suppress the next outside change.
+          editedHereRef.current = updateDatabaseData(
             dataKey,
             index,
             field,
@@ -583,15 +712,22 @@ const EntityDataTable = ({
     indexColumn,
     tabulatorColumns,
     updateDatabaseData,
+    renameDatabaseRowIndex,
     enableRowSelection,
     onRowSelectionChanged,
+    demoMode,
   ]);
 
-  // Update table data when data changes (e.g., when a new row is added)
+  // Re-render when the data changes elsewhere: a row added or deleted, a save that derived new
+  // values, a scenario switch. An edit made in this table is skipped -- the cell already shows
+  // the new value, and rebuilding the rows would cost the user their scroll position.
   useEffect(() => {
+    const editedHere = editedHereRef.current === data;
+    editedHereRef.current = null;
+    if (editedHere) return;
     if (tabulatorRef.current && data) {
       // Deep clone to ensure Tabulator receives mutable data
-      tabulatorRef.current.setData(structuredClone(data));
+      setDataPreservingScroll(tabulatorRef.current, structuredClone(data));
     }
   }, [data]);
 

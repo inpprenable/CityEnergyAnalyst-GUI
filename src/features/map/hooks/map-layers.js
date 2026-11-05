@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useMapStore, useSelectedMapLayer } from 'features/map/stores/mapStore';
+import {
+  useScopedMapLayers,
+  useScopedMapLayerLegends,
+  useScopedSelectedMapLayer,
+  useScopedSetMapLayerLegends,
+  useScopedSetMapLayers,
+  useScopedSetRange,
+} from 'features/canvas/components/mapInstance';
 import {
   DEMAND,
   SOLAR_IRRADIATION,
@@ -10,7 +17,8 @@ import {
   FINAL_ENERGY,
 } from 'features/map/constants';
 import { useProjectStore } from 'features/project/stores/projectStore';
-import { apiClient } from 'lib/api/axios';
+import { getScenarioClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 
 const hasAllParameters = (layer, parameters) => {
   if (!layer || !layer.parameters) return false;
@@ -40,12 +48,14 @@ export const useGetMapLayers = (
   project,
   scenarioName,
   parameters,
+  childScenario = null,
 ) => {
   const [error, setError] = useState(null);
   const [fetching, setFetching] = useState(false);
 
-  const setMapLayers = useMapStore((state) => state.setMapLayers);
-  const selectedMapLayer = useSelectedMapLayer();
+  const setMapLayers = useScopedSetMapLayers();
+  const setRange = useScopedSetRange();
+  const selectedMapLayer = useScopedSelectedMapLayer();
 
   const { name: categoryName, layers } = categoryInfo || {};
   const selectedLayerInfo = useMemo(
@@ -65,6 +75,10 @@ export const useGetMapLayers = (
       !hasAllParameters(selectedLayerInfo, parameters)
     ) {
       setMapLayers(null);
+      // Reset fetching too — otherwise the loading overlay stays stuck
+      // when `parameters` momentarily becomes incomplete (e.g. while a
+      // Canvas BottomCard switches its provider to a new card).
+      setFetching(false);
       return;
     }
 
@@ -75,15 +89,26 @@ export const useGetMapLayers = (
       try {
         setFetching(true);
         setError(null);
-        const data = await fetchMapLayer(categoryName, selectedLayerInfo.name, {
-          project,
-          scenario_name: scenarioName,
-          parameters,
-        });
+        const data = await fetchMapLayer(
+          categoryName,
+          selectedLayerInfo.name,
+          { parameters },
+          scenarioHeaders({ project, scenarioName, childScenario }),
+        );
         out[selectedLayerInfo.name] = data;
 
         if (!ignore) {
           setMapLayers(out);
+          // `range` was historically set by `Legend`'s effect, but
+          // Canvas Builder hides the Legend — set it here so the colour
+          // gradient + elevation domain work whether or not the Legend
+          // renders. Same first-key heuristic Legend uses.
+          const rangeMap = data?.properties?.range;
+          const firstKey = rangeMap && Object.keys(rangeMap)[0];
+          const entry = firstKey ? rangeMap[firstKey] : null;
+          if (entry?.min != null && entry?.max != null) {
+            setRange([entry.min, entry.max]);
+          }
         }
       } catch (error) {
         console.error(error.response?.data);
@@ -104,19 +129,26 @@ export const useGetMapLayers = (
       clearTimeout(handler); // Clear timeout if value changes before the delay ends
       ignore = true;
     };
-  }, [categoryName, parameters, selectedLayerInfo]);
+  }, [
+    categoryName,
+    parameters,
+    selectedLayerInfo,
+    project,
+    scenarioName,
+    childScenario,
+  ]);
 
   return { fetching, error };
 };
 
 export const useMapLegends = () => {
-  const mapLayers = useMapStore((state) => state.mapLayers);
-  const mapLegends = useMapStore((state) => state.mapLayerLegends);
-  const setMapLayerLegends = useMapStore((state) => state.setMapLayerLegends);
+  const mapLayers = useScopedMapLayers();
+  const mapLegends = useScopedMapLayerLegends();
+  const setMapLayerLegends = useScopedSetMapLayerLegends();
 
   const project = useProjectStore((state) => state.project);
   const scenarioName = useProjectStore((state) => state.scenario);
-  const selectedMapLayer = useSelectedMapLayer();
+  const selectedMapLayer = useScopedSelectedMapLayer();
 
   useEffect(() => {
     if (mapLayers?.[SOLAR_IRRADIATION]) {
@@ -161,10 +193,11 @@ export const useMapLegends = () => {
   return mapLegends;
 };
 
-const fetchMapLayer = async (category, layer_name, params) => {
-  const resp = await apiClient.post(
-    `/api/map_layers/${category}/${layer_name}/generate`,
-    params,
+const fetchMapLayer = async (category, layer_name, body, headers = {}) => {
+  const resp = await getScenarioClient().post(
+    `/map_layers/${category}/${layer_name}/generate`,
+    body,
+    { headers },
   );
   return resp.data;
 };

@@ -1,5 +1,6 @@
 import { createContext, useEffect, useState } from 'react';
 import { apiClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 
 export const MapFormContext = createContext();
 
@@ -7,12 +8,14 @@ export const useFetchDatabases = () => {
   const [databases, setDatabases] = useState([]);
 
   const fetchDatabases = async () => {
-    const { data } = await apiClient.get(`/api/databases/region`);
+    const { data } = await apiClient.get(`/databases/region`);
     return data;
   };
 
   useEffect(() => {
-    fetchDatabases().then(({ regions }) => setDatabases(regions));
+    fetchDatabases()
+      .then(({ regions }) => setDatabases(regions))
+      .catch(console.error);
   }, []);
 
   return databases;
@@ -22,12 +25,14 @@ export const useFetchWeather = () => {
   const [weather, setWeather] = useState([]);
 
   const fetchWeather = async () => {
-    const { data } = await apiClient.get(`/api/weather`);
+    const { data } = await apiClient.get(`/weather/`);
     return data;
   };
 
   useEffect(() => {
-    fetchWeather().then(({ weather }) => setWeather(weather));
+    fetchWeather()
+      .then(({ weather }) => setWeather(weather))
+      .catch(console.error);
   }, []);
 
   return weather;
@@ -53,11 +58,10 @@ export const useCreateScenario = (projectPath, { onSuccess }) => {
           formattedData[key] = data[key];
         }
       });
-      formattedData['project'] = projectPath;
-
       const response = await apiClient.postForm(
-        `/api/project/scenario/v2`,
+        `/project/scenario`,
         formattedData,
+        { headers: scenarioHeaders({ project: projectPath }) },
       );
       onSuccess?.(response.data);
     } catch (error) {

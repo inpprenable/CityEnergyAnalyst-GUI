@@ -4,8 +4,10 @@ import { Modal, message, Alert, Upload, Button } from 'antd';
 import { UploadOutlined } from '@ant-design/icons';
 import Dragger from 'antd/es/upload/Dragger';
 import { apiClient } from 'lib/api/axios';
+import { activeScenarioHeaders } from 'lib/api/scenarioContext';
+import { withHiddenInDemo } from 'components/HiddenInDemo';
 
-export const ImportDatabaseButton = () => {
+const ImportDatabaseButtonImpl = () => {
   const { status } = useDatabaseEditorStore((state) => state.status);
   const [modalVisible, setModalVisible] = useState(false);
 
@@ -28,6 +30,8 @@ export const ImportDatabaseButton = () => {
     </>
   );
 };
+
+export const ImportDatabaseButton = withHiddenInDemo(ImportDatabaseButtonImpl);
 
 const ImportDatabaseModal = ({ visible, setVisible }) => {
   const databaseChanges = useDatabaseEditorStore((state) => state.changes);
@@ -53,9 +57,10 @@ const ImportDatabaseModal = ({ visible, setVisible }) => {
     formData.append('file', fileList[0].originFileObj);
 
     try {
-      await apiClient.post(`/api/inputs/databases/upload`, formData, {
+      await apiClient.post(`/inputs/databases/upload`, formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
+          ...activeScenarioHeaders(),
         },
       });
       // Reload the database after successful upload

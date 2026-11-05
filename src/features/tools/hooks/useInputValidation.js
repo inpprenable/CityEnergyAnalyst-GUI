@@ -13,9 +13,10 @@ const useInputValidation = (
   form,
   onError,
   dataUpdatedAt,
+  scenarioContext,
 ) => {
   const [inputError, setInputError] = useState(undefined);
-  const { mutateAsync: checkInputs } = useCheckInputsMutation();
+  const { mutateAsync: checkInputs } = useCheckInputsMutation(scenarioContext);
 
   const runCheck = useCallback(
     async (cancelled = { value: false }) => {
@@ -52,7 +53,7 @@ const useInputValidation = (
   // Check inputs whenever parameters change, i.e. save, reset, or refetch
   useEffect(() => {
     const cancelled = { value: false };
-    runCheck(cancelled);
+    queueMicrotask(() => runCheck(cancelled));
     return () => {
       cancelled.value = true;
     };

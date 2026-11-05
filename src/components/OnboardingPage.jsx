@@ -9,11 +9,16 @@ import {
   Input,
 } from 'antd';
 import CeaLogoSVG from 'assets/cea-logo.svg';
-import { apiClient } from 'lib/api/axios';
+import { authClient } from 'lib/api/axios';
 import routes from 'constants/routes.json';
 import useNavigationStore from 'stores/navigationStore';
 import { useInvalidateUser } from 'stores/useUserQuery';
 import './OnboardingPage.css';
+
+// No separate privacy notice is published yet -- this is the CEA-4 Master SaaS Terms page,
+// so the disclosure below links to it as "Terms of Use" rather than mislabelling it "Privacy
+// Policy".
+const TERMS_OF_USE_URL = 'https://uuen.cloud/terms-of-use/';
 
 const { Title, Text } = Typography;
 
@@ -92,7 +97,7 @@ const OnboardingPage = ({ onComplete }) => {
     });
 
     try {
-      await apiClient.post('/api/user/onboarding', {
+      await authClient.post('/api/user/onboarding', {
         primaryReason: formData.primaryReason,
         role: formData.role,
         currentTools: formData.currentTools,
@@ -232,11 +237,11 @@ const OnboardingPage = ({ onComplete }) => {
               We use survey responses to provide you with relevant content and
               improve our tools and services. See our{' '}
               <a
-                href="https://cityenergyanalyst.com/privacy"
+                href={TERMS_OF_USE_URL}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Privacy Policy
+                Terms of Use
               </a>{' '}
               for more information.
             </Text>

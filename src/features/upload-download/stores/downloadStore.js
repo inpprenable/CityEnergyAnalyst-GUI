@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { apiClient } from 'lib/api/axios';
-import socket, {
+import {
+  scenarioHeaders,
+  activeScenarioHeaders,
+} from 'lib/api/scenarioContext';
+import {
+  getSocket,
   waitForConnection,
   removeConnectionCallback,
 } from 'lib/socket';
@@ -9,14 +14,25 @@ const useDownloadStore = create((set, get) => ({
   // Downloads map: downloadId -> download object
   downloads: {},
 
+  // Id of the most recently *created* (not merely updated) download.
+  // Only changes when upsertDownload sees an id it hasn't seen before,
+  // so bulk replacements from fetchDownloads never touch it - consumers
+  // can watch it to react to genuinely new downloads (e.g. opening a
+  // notification) without confusing that with a list refresh.
+  lastCreatedId: null,
+
   // Add or update a download
   upsertDownload: (download) =>
-    set((state) => ({
-      downloads: {
-        ...state.downloads,
-        [download.id]: download,
-      },
-    })),
+    set((state) => {
+      const isNew = !(download.id in state.downloads);
+      return {
+        downloads: {
+          ...state.downloads,
+          [download.id]: download,
+        },
+        ...(isNew && { lastCreatedId: download.id }),
+      };
+    }),
 
   // Remove a download
   removeDownload: (downloadId) =>
@@ -39,12 +55,15 @@ const useDownloadStore = create((set, get) => ({
   // Prepare a download (start the process)
   prepareDownload: async (project, scenarios, inputFiles, outputFiles) => {
     try {
-      const response = await apiClient.post('/api/downloads/prepare', {
-        project,
-        scenarios,
-        input_files: inputFiles,
-        output_files: outputFiles,
-      });
+      const response = await apiClient.post(
+        '/downloads/prepare',
+        {
+          scenarios,
+          input_files: inputFiles,
+          output_files: outputFiles,
+        },
+        { headers: scenarioHeaders({ project }) },
+      );
 
       const download = response.data;
       get().upsertDownload(download);
@@ -58,7 +77,9 @@ const useDownloadStore = create((set, get) => ({
   // Fetch all downloads for current project/user
   fetchDownloads: async () => {
     try {
-      const response = await apiClient.get('/api/downloads/');
+      const response = await apiClient.get('/downloads/', {
+        headers: activeScenarioHeaders(),
+      });
       const downloads = response.data;
 
       // Convert array to map
@@ -80,9 +101,14 @@ const useDownloadStore = create((set, get) => ({
     try {
       // First check download status to ensure it's ready and handle errors
       const statusResponse = await apiClient.get(
-        `/api/downloads/${downloadId}/status`,
+        `/downloads/${downloadId}/status`,
       );
       const downloadStatus = statusResponse.data;
+
+      // Sync local state in case it drifted from the server (e.g. a missed
+      // socket event left it showing "Ready" when it's actually no longer
+      // available)
+      get().upsertDownload(downloadStatus);
 
       // Validate download is ready
       if (downloadStatus.state !== 'READY') {
@@ -93,9 +119,7 @@ const useDownloadStore = create((set, get) => ({
       }
 
       // Get pre-signed download URL (expires in 5 minutes by default)
-      const urlResponse = await apiClient.get(
-        `/api/downloads/${downloadId}/url`,
-      );
+      const urlResponse = await apiClient.get(`/downloads/${downloadId}/url`);
       const { url } = urlResponse.data;
 
       // Trigger download using pre-signed URL
@@ -119,6 +143,23 @@ const useDownloadStore = create((set, get) => ({
 
       return true;
     } catch (error) {
+      // The download may have changed state on the server since our last
+      // known local state (e.g. already downloaded elsewhere, expired, or
+      // deleted) - resync so the UI doesn't keep offering a stale action.
+      if (error.response?.status === 404) {
+        get().removeDownload(downloadId);
+      } else if (error.response) {
+        try {
+          const statusResponse = await apiClient.get(
+            `/downloads/${downloadId}/status`,
+          );
+          get().upsertDownload(statusResponse.data);
+        } catch {
+          // Nothing more we can do to resync here; fall through to the
+          // original error below.
+        }
+      }
+
       console.error('Failed to download file:', error);
       throw error;
     }
@@ -127,7 +168,7 @@ const useDownloadStore = create((set, get) => ({
   // Delete a download
   deleteDownload: async (downloadId) => {
     try {
-      await apiClient.delete(`/api/downloads/${downloadId}`);
+      await apiClient.delete(`/downloads/${downloadId}`);
       get().removeDownload(downloadId);
       return true;
     } catch (error) {
@@ -146,6 +187,7 @@ const useDownloadStore = create((set, get) => ({
 
   // Cleanup socket listeners (for unmount)
   cleanupSocketListeners: () => {
+    const socket = getSocket();
     socket.off('download-created');
     socket.off('download-progress');
     socket.off('download-ready');
@@ -163,6 +205,8 @@ const useDownloadStore = create((set, get) => ({
 
       // Remove any existing listeners first to prevent duplicates on reconnect
       get().cleanupSocketListeners();
+
+      const socket = getSocket();
 
       // Download created
       socket.on('download-created', (download) => {

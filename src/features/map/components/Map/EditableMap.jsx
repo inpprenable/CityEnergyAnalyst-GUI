@@ -13,7 +13,8 @@ import { Map, useControl } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css';
 import LocationSearchBar from './LocationSearchBar';
-import DrawControl, { DRAW_MODES } from './DrawControl';
+import DrawControl from './DrawControl';
+import { DRAW_MODES } from 'features/map/constants';
 
 import './EditableMap.css';
 
@@ -80,7 +81,12 @@ const DrawModeInterface = ({
         {fetching ? (
           <b>Fetching buildings...</b>
         ) : error ? (
-          <b>Error fetching buildings</b>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <b>Error fetching buildings</b>
+            <small>
+              {error?.response?.data?.detail ?? 'Something went wrong.'}
+            </small>
+          </div>
         ) : buildings?.features?.length ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div>

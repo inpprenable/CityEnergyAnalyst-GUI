@@ -30,17 +30,15 @@ const MapLayerCategoriesCard = ({ mapLayerCategories, onCategorySelected }) => {
     handleCategorySelected(null);
   }, [scenarioName]);
 
-  if (!scenarioName) return null;
+  if (!scenarioName || !mapLayerCategories) return null;
 
   return (
     <div
       className="cea-overlay-card cea-card-toolbar-icon-container inverted"
       style={{
-        backgroundColor: 'rgba(255, 255, 255, 0.8)',
-        borderRadius: 12,
-        boxShadow: '0 2px 4px rgba(0, 0, 0, 0.1)',
-
+        backgroundColor: 'rgb(255, 255, 255)',
         boxSizing: 'border-box',
+
         height: '100%',
 
         display: 'flex',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import { create } from 'zustand';
 import { apiClient } from 'lib/api/axios';
+import { scenarioHeaders } from 'lib/api/scenarioContext';
 import { useUserInfo } from 'stores/useUserQuery';
 
 const DEFAULT_PROJECT_PROPS = {
@@ -10,16 +11,23 @@ const DEFAULT_PROJECT_PROPS = {
   recentProjects: [],
 };
 
+// Synthetic `project` value used while viewing public demo scenarios
+// (anonymous, no valid session - see stores/demoStore.js and
+// app/UserCheckGate.jsx). Just needs to be truthy so `Project.jsx`/
+// `ProjectOverlay` render their normal (scenario-loaded) view instead of
+// the "no project open" empty state.
+const DEMO_PROJECT_TOKEN = '__demo__';
+
 export const fetchConfig = async () => {
-  const response = await apiClient.get(`/api/project/config`);
+  const response = await apiClient.get(`/project/config`);
   return response.data;
 };
 
 export const fetchProjectInfo = async (project) => {
   if (!project) throw new Error('Project cannot be empty');
   try {
-    const { data } = await apiClient.get(`/api/project/`, {
-      params: { project },
+    const { data } = await apiClient.get(`/project/`, {
+      headers: scenarioHeaders({ project }),
     });
 
     return data;
@@ -34,8 +42,9 @@ export const deleteScenario = async (project, scenario) => {
   if (!scenario) throw new Error('Scenario cannot be empty');
 
   try {
-    const { data } = await apiClient.delete(`/api/project/scenario`, {
-      data: { project, scenario_name: scenario },
+    const { data } = await apiClient.delete(`/project/scenario`, {
+      headers: scenarioHeaders({ project }),
+      data: { scenario_name: scenario },
     });
 
     return data;
@@ -47,7 +56,7 @@ export const deleteScenario = async (project, scenario) => {
 
 export const fetchProjectChoices = async () => {
   try {
-    const { data } = await apiClient.get(`/api/project/choices`);
+    const { data } = await apiClient.get(`/project/choices`);
 
     return data;
   } catch (error) {
@@ -67,6 +76,16 @@ export const fetchProjectChoices = async () => {
   }
 };
 
+// A pathway state belongs to its project and scenario: moving to another one leaves it.
+// Only an actual change does -- remounting a page (e.g. back from the Database Editor) must not.
+const leaveStateOnMove = (
+  state,
+  { project = state.project, scenario = state.scenario },
+) =>
+  project !== state.project || scenario !== state.scenario
+    ? { childScenario: null }
+    : {};
+
 // TODO: Handle errors when fetching project info e.g. path not found
 export const useProjectStore = create((set) => ({
   name: null,
@@ -79,7 +98,8 @@ export const useProjectStore = create((set) => ({
 
   recentProjects: [],
 
-  setProject: (project) => set({ project }),
+  setProject: (project) =>
+    set((state) => ({ project, ...leaveStateOnMove(state, { project }) })),
 
   fetchInfo: async (project) => {
     set({ isFetching: true, error: null });
@@ -93,7 +113,7 @@ export const useProjectStore = create((set) => ({
         scenariosList,
         isFetching: false,
       };
-      set(out);
+      set((state) => ({ ...out, ...leaveStateOnMove(state, { project }) }));
       return out;
     } catch (error) {
       set({ isFetching: false, error });
@@ -112,8 +132,72 @@ export const useProjectStore = create((set) => ({
       throw error;
     }
   },
-  updateScenario: (scenario) => set({ scenario }),
+  updateScenario: (scenario) =>
+    set((state) => ({ scenario, ...leaveStateOnMove(state, { scenario }) })),
   setRecentProjects: (projects) => set({ recentProjects: projects }),
+
+  // Demo mode (anonymous, no valid session): seed project/scenario state
+  // directly from the public demo scenario allowlist (`GET
+  // /demo/`) instead of fetching from `/project/*`, which
+  // requires a session. See stores/demoStore.js and app/UserCheckGate.jsx.
+  seedDemoProject: ({ scenario, scenariosList }) =>
+    set({
+      name: 'Demo',
+      project: DEMO_PROJECT_TOKEN,
+      scenario,
+      scenariosList,
+      childScenario: null,
+    }),
+
+  // Reverts seedDemoProject - called when a real session appears (e.g. the
+  // visitor logs in) so useInitProjectStore's normal localStorage-driven
+  // flow starts from a clean slate instead of the stale demo project.
+  clearDemoProject: () =>
+    set({
+      name: null,
+      project: null,
+      scenario: null,
+      scenariosList: [],
+      childScenario: null,
+    }),
+
+  // Pathway Viewer: child scenario state
+  childScenario: null, // { pathway_name, year } -- the pathway state being inspected
+  setChildScenario: (data) => set({ childScenario: data }),
+  clearChildScenario: () => set({ childScenario: null }),
+
+  // Simulation progress: per-state-year live updates
+  simulationProgress: {}, // { [pathway_name]: { completed: [year,...], active: year|null } }
+  setSimulationYearStarted: (pathwayName, year) =>
+    set((state) => {
+      const prev = state.simulationProgress[pathwayName] || {
+        completed: [],
+        active: null,
+      };
+      return {
+        simulationProgress: {
+          ...state.simulationProgress,
+          [pathwayName]: { ...prev, active: year },
+        },
+      };
+    }),
+  setSimulationYearCompleted: (pathwayName, year) =>
+    set((state) => {
+      const prev = state.simulationProgress[pathwayName] || {
+        completed: [],
+        active: null,
+      };
+      return {
+        simulationProgress: {
+          ...state.simulationProgress,
+          [pathwayName]: {
+            completed: [...prev.completed, year],
+            active: prev.active === year ? null : prev.active,
+          },
+        },
+      };
+    }),
+  clearSimulationProgress: () => set({ simulationProgress: {} }),
 }));
 
 export const useProjectLoading = () =>
